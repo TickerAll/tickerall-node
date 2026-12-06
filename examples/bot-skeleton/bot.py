@@ -1,0 +1,282 @@
+"""Trading bot skeleton (Python, gRPC): ticks -> signal -> risk caps -> order.
+
+Read-only by default: it logs what it WOULD do. It places orders only with DEMO_TRADE=1,
+and only while the broker reports the account as "Demo" (checked before every order).
+The signal is a placeholder moving-average cross: replace it with your own.
+
+See README.md in this folder for setup.
+"""
+
+import json
+import os
+import signal
+import sys
+import threading
+import time
+import urllib.request
+from collections import deque
+from datetime import datetime, timezone
+
+import grpc
+
+from tickerall.node.v1 import node_pb2 as pb
+from tickerall.node.v1 import node_pb2_grpc as rpc
+
+
+def env(name, default=None):
+    value = os.environ.get(name, "")
+    if value:
+        return value
+    if default is None:
+        sys.exit(f"{name} is required")
+    return default
+
+
+API_URL = env("TICKERALL_API_URL", "https://api.tickerall.com").rstrip("/")
+API_KEY = env("TICKERALL_API_KEY")
+NODE = env("NODE_GRPC_ADDR", "127.0.0.1:8081")
+LOGIN = int(env("MT5_LOGIN"))
+PASSWORD = env("MT5_PASSWORD")
+SERVER = env("MT5_SERVER")
+HOST = os.environ.get("MT5_HOST", "")  # optional: pin one trade server
+PORT = int(env("MT5_PORT", "443"))
+SYMBOL = env("SYMBOL", "EURUSD")
+GRANT_TTL = int(env("GRANT_TTL_SECONDS", "300"))
+ACCOUNT_REF = f"{SERVER.lower()}/{LOGIN}"
+
+# Risk caps.
+LOTS = float(env("LOTS", "0.01"))                       # volume of each order
+MAX_LOTS = float(env("MAX_LOTS", "0.01"))               # largest order allowed (the grant enforces it too)
+MAX_OPEN_POSITIONS = int(env("MAX_OPEN_POSITIONS", "1"))  # on the whole account
+COOLDOWN_SECONDS = float(env("COOLDOWN_SECONDS", "300"))  # per symbol, between orders
+LIVE = os.environ.get("DEMO_TRADE") == "1"
+
+
+def opt(msg, field):
+    """An optional proto field, or None when the node has not received it (0 is a real 0)."""
+    return getattr(msg, field) if msg.HasField(field) else None
+
+
+def log(msg):
+    print(f"{datetime.now(timezone.utc):%H:%M:%S} {msg}", flush=True)
+
+
+# ---- signal: REPLACE THIS ----------------------------------------------------------------
+
+class Signal:
+    """Placeholder: a fast/slow moving average of the mid price, crossing.
+
+    on_tick returns "buy" when the fast average crosses above the slow one, "sell" when it
+    crosses below, else None. It is here to show the plumbing, not to make money.
+    """
+
+    def __init__(self, fast=int(env("FAST_TICKS", "20")), slow=int(env("SLOW_TICKS", "100"))):
+        self.fast, self.slow = deque(maxlen=fast), deque(maxlen=slow)
+        self.above = None
+
+    def on_tick(self, bid, ask):
+        mid = (bid + ask) / 2
+        self.fast.append(mid)
+        self.slow.append(mid)
+        if len(self.slow) < self.slow.maxlen:
+            return None
+        above = sum(self.fast) / len(self.fast) > sum(self.slow) / len(self.slow)
+        crossed = self.above is not None and above != self.above
+        self.above = above
+        return ("buy" if above else "sell") if crossed else None
+
+
+# ---- risk caps ---------------------------------------------------------------------------
+
+class Risk:
+    def __init__(self):
+        self.last_order = {}  # symbol -> time of the last order
+
+    def refuse(self, symbol, open_positions):
+        """Why an order may not go out now, or None."""
+        if LOTS > MAX_LOTS:
+            return f"LOTS {LOTS} is above MAX_LOTS {MAX_LOTS}"
+        if open_positions >= MAX_OPEN_POSITIONS:
+            return f"{open_positions} open, MAX_OPEN_POSITIONS is {MAX_OPEN_POSITIONS}"
+        wait = self.last_order.get(symbol, -COOLDOWN_SECONDS) + COOLDOWN_SECONDS - time.monotonic()
+        if wait > 0:
+            return f"cooldown, {wait:.0f}s left"
+        return None
+
+    def record(self, symbol):
+        self.last_order[symbol] = time.monotonic()
+
+
+# ---- node grants and connection ------------------------------------------------------------
+
+def request_grant():
+    """A grant for this one account: read-only unless DEMO_TRADE=1, capped at MAX_LOTS."""
+    body = {"accountRefs": [ACCOUNT_REF], "ttlSeconds": GRANT_TTL}
+    body.update({"maxLots": MAX_LOTS} if LIVE else {"readOnly": True})
+    req = urllib.request.Request(
+        f"{API_URL}/v1/node/grant", data=json.dumps(body).encode(), method="POST",
+        headers={"Authorization": f"Bearer {API_KEY}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.load(resp)["token"]
+
+
+class Grant:
+    """The current grant; replaced at half its lifetime and handed to the open stream."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._token = request_grant()
+        self.stream_id = None
+
+    def metadata(self):
+        with self._lock:
+            return (("authorization", f"Bearer {self._token}"),)
+
+    def keep_renewing(self, renew_channel, done):
+        """After a failure, retry every 5 s (up to 6 times) before waiting for the next round."""
+        sessions = rpc.SessionServiceStub(renew_channel)
+        delay, failures = max(1, GRANT_TTL / 2), 0
+        while not done.wait(delay):
+            try:
+                token = request_grant()
+                with self._lock:
+                    self._token = token
+                if self.stream_id:
+                    sessions.RenewStreamGrant(pb.RenewStreamGrantRequest(stream_id=self.stream_id),
+                                              metadata=self.metadata(), timeout=10)
+                delay, failures = max(1, GRANT_TTL / 2), 0
+            except Exception as e:  # keep the old grant and try again soon
+                failures += 1
+                delay = 5 if failures < 6 else max(1, GRANT_TTL / 2)
+                log(f"renew failed: {e}")
+
+
+def open_channel(own_connection=False):
+    # Renewals get a connection of their own (see docs/api.md, streams and grant renewal).
+    options = [("grpc.use_local_subchannel_pool", 1)] if own_connection else []
+    ca = os.environ.get("NODE_GRPC_CA")
+    if ca:  # the node serves TLS
+        with open(ca, "rb") as f:
+            return grpc.secure_channel(NODE, grpc.ssl_channel_credentials(f.read()), options=options)
+    return grpc.insecure_channel(NODE, options=options)  # loopback only
+
+
+# ---- the bot -------------------------------------------------------------------------------
+
+class Bot:
+    def __init__(self, channel, grant, session_id):
+        self.accounts = rpc.AccountServiceStub(channel)
+        self.trades = rpc.TradeServiceStub(channel)
+        self.grant, self.session_id = grant, session_id
+        self.ref = pb.SessionRef(session_id=session_id)
+        self.signal, self.risk = Signal(), Risk()
+        self.mine = {}  # ticket -> side ("Buy"/"Sell") of positions this bot opened and has not closed
+
+    def is_demo(self):
+        account_type = self.accounts.GetAccount(self.ref, metadata=self.grant.metadata(), timeout=10).account_type
+        if account_type != "Demo":
+            log(f"REFUSED: the broker reports this account as {account_type!r}, not 'Demo'")
+        return account_type == "Demo"
+
+    def on_tick(self, tick):
+        if not (tick.HasField("bid") and tick.HasField("ask")):
+            return
+        side = self.signal.on_tick(tick.bid, tick.ask)
+        if side:
+            self.act(side, tick)
+
+    def act(self, side, tick):
+        log(f"signal: {side} {SYMBOL} (bid={tick.bid} ask={tick.ask})")
+        # Close this bot's positions on the other side first (never positions it did not open).
+        other = "Sell" if side == "buy" else "Buy"
+        for ticket, held in list(self.mine.items()):
+            if held == other:
+                self.close(ticket, f"{other} {LOTS}")
+
+        # Open positions on the account, plus this bot's own (a refused close still counts).
+        listed = self.accounts.ListPositions(self.ref, metadata=self.grant.metadata(), timeout=10).positions
+        open_now = {p.ticket for p in listed} | set(self.mine)
+        reason = self.risk.refuse(SYMBOL, len(open_now))
+        if reason:
+            log(f"  skip {side}: {reason}")
+            return
+        self.risk.record(SYMBOL)
+        if not LIVE:
+            log(f"  WOULD open {side} {LOTS} {SYMBOL} (read-only; DEMO_TRADE=1 to act on a demo account)")
+            return
+        if not self.is_demo():
+            return
+        r = self.trades.OpenMarket(
+            pb.OpenMarketRequest(session_id=self.session_id, symbol=SYMBOL, buy=side == "buy", volume=LOTS),
+            metadata=self.grant.metadata(), timeout=30)
+        log(f"  OpenMarket {side} {LOTS}: accepted={r.accepted} ticket={opt(r, 'position_ticket')} "
+            f"retcode={opt(r, 'retcode')} detail={r.detail!r}")
+        if r.accepted and r.HasField("position_ticket"):
+            self.mine[r.position_ticket] = "Buy" if side == "buy" else "Sell"
+
+    def close(self, ticket, what):
+        if not self.is_demo():
+            return
+        r = self.trades.ClosePosition(pb.ClosePositionRequest(session_id=self.session_id, ticket=ticket),
+                                      metadata=self.grant.metadata(), timeout=30)
+        log(f"  ClosePosition {ticket} ({what}): accepted={r.accepted} retcode={opt(r, 'retcode')} detail={r.detail!r}")
+        if r.accepted:
+            del self.mine[ticket]
+
+    def close_mine(self):
+        """On exit: close what this bot opened (demo only)."""
+        for ticket in list(self.mine):
+            self.close(ticket, "opened by this bot")
+
+
+def main():
+    log(f"{'DEMO_TRADE=1: orders on a demo account' if LIVE else 'read-only: logging what it would do'}; "
+        f"{SYMBOL} LOTS={LOTS} MAX_LOTS={MAX_LOTS} MAX_OPEN_POSITIONS={MAX_OPEN_POSITIONS} "
+        f"COOLDOWN_SECONDS={COOLDOWN_SECONDS:.0f}")
+    channel, renew_channel = open_channel(), open_channel(own_connection=True)
+    grant = Grant()
+    sessions = rpc.SessionServiceStub(channel)
+
+    # Never retry CreateSession automatically: brokers count repeated failed logins.
+    req = pb.CreateSessionRequest(account=LOGIN, password=PASSWORD, server=SERVER)
+    if HOST:
+        req.host, req.port = HOST, PORT
+    session_id = sessions.CreateSession(req, metadata=grant.metadata(), timeout=60).session_id
+    bot = Bot(channel, grant, session_id)
+    done = threading.Event()
+    threading.Thread(target=grant.keep_renewing, args=(renew_channel, done), daemon=True).start()
+    stream = None
+    try:
+        account = bot.accounts.GetAccount(bot.ref, metadata=grant.metadata(), timeout=10)
+        log(f"session open: account_type={account.account_type!r} balance={opt(account, 'balance')}")
+        stream = rpc.QuoteServiceStub(channel).StreamTicks(
+            pb.StreamTicksRequest(session_id=session_id, symbols=[SYMBOL]), metadata=grant.metadata())
+        grant.stream_id = dict(stream.initial_metadata()).get("x-tickerall-stream-id")
+        log("watching ticks (Ctrl-C to stop)")
+        for tick in stream:
+            bot.on_tick(tick)
+    except KeyboardInterrupt:
+        log("stopping")
+    except grpc.RpcError as e:
+        if e.code() != grpc.StatusCode.CANCELLED:
+            log(f"stopped: {e.code().name} {e.details()}")
+    finally:
+        if stream is not None:
+            stream.cancel()
+        try:
+            bot.close_mine()
+        except grpc.RpcError as e:
+            log(f"could not close {sorted(bot.mine)}: {e.code().name} {e.details()}")
+        done.set()
+        sessions.CloseSession(bot.ref, metadata=grant.metadata(), timeout=10)
+        log("session closed")
+
+
+def on_sigterm(signum, frame):
+    raise KeyboardInterrupt  # docker stop / systemd: close positions and the session cleanly
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, on_sigterm)
+    main()

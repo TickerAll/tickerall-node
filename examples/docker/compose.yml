@@ -1,0 +1,61 @@
+# TickerAll Node with docker compose.
+#
+# Before the first start, store your node token in the volume once:
+#   docker compose run --rm -it node login
+# Then:
+#   docker compose up -d
+#
+# Default: plaintext, published on this machine's loopback only. For access from other
+# machines, use the TLS variant below instead.
+#
+# Staging (early access): in the service you use, comment out the production `image:` line,
+# uncomment the staging `image:` line below it, and uncomment ATLAS_BASE. Sign in to the
+# staging registry first (docker login registry.staging.tickerall.com -u node). ATLAS_BASE
+# applies to `docker compose run --rm -it node login` too, so switch it before that.
+name: tickerall-node
+
+services:
+  node:
+    image: registry.tickerall.com/tickerall/tickerall-rs-node:latest
+    # image: registry.staging.tickerall.com/tickerall/tickerall-rs-node:latest   # staging
+    container_name: tickerall-node
+    restart: unless-stopped
+    environment:
+      TICKERALL_NODE_KEY_FILE: /data/node-token
+      # ATLAS_BASE: https://api.staging.tickerall.com                           # staging
+      NODE_ALLOW_PLAINTEXT: "1"      # only because the ports below are published on 127.0.0.1
+    ports:
+      - "127.0.0.1:8080:8080"        # HTTP
+      - "127.0.0.1:8081:8081"        # gRPC
+    volumes:
+      - node-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  # TLS variant: reachable from other machines. Replace the service above with this one.
+  # node:
+  #   image: registry.tickerall.com/tickerall/tickerall-rs-node:latest
+  #   # image: registry.staging.tickerall.com/tickerall/tickerall-rs-node:latest   # staging
+  #   container_name: tickerall-node
+  #   restart: unless-stopped
+  #   environment:
+  #     TICKERALL_NODE_KEY_FILE: /data/node-token
+  #     # ATLAS_BASE: https://api.staging.tickerall.com                           # staging
+  #     NODE_TLS_CERT: /tls/cert.pem
+  #     NODE_TLS_KEY: /tls/key.pem
+  #     NODE_GRPC_TLS_CERT: /tls/cert.pem
+  #     NODE_GRPC_TLS_KEY: /tls/key.pem
+  #     # NODE_GRPC_TLS_CLIENT_CA: /tls/clients-ca.pem   # require client certificates (gRPC)
+  #   ports:
+  #     - "8080:8080"
+  #     - "8081:8081"
+  #   volumes:
+  #     - node-data:/data
+  #     - /etc/tickerall-node/tls:/tls:ro
+
+volumes:
+  node-data:
+    name: tickerall-node-data        # the same volume the installer uses

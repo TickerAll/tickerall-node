@@ -1,0 +1,479 @@
+// TickerAll Node — gRPC API, v1.
+//
+// The same API as the node's HTTP `/v1/sessions/*` routes, over gRPC (HTTP/2). Both
+// transports run the same handlers, so a value read over gRPC is the value the HTTP route
+// returns for the same session at the same moment.
+//
+// AUTH. Every RPC except HealthService.Check must carry a node grant as request metadata,
+// exactly like the HTTP API:
+//     authorization: Bearer <node-grant>      (or)      x-node-grant: <node-grant>
+// Your app gets a grant from the TickerAll API (POST https://api.tickerall.com/v1/node/grant
+// with your TickerAll API key); grants live 60-300 s, so request a fresh one before the current
+// one expires. The grant's scope is checked on every call: `accountRefs` (the session's
+// "<server lowercased>/<login>" must be listed, or "*"), `readOnly` (no TradeService call),
+// `maxLots` (OpenMarket / PlacePendingOrder volume).
+//
+// STREAMS AND GRANT RENEWAL. A stream (StreamTicks, StreamEvents) is opened under one grant
+// but may run for hours. Its id comes back in the stream's initial response metadata,
+// `x-tickerall-stream-id`. Keep renewing the grant in the background as you do for unary
+// calls, and hand each fresh grant to the node with SessionService.RenewStreamGrant
+// { stream_id } (the new grant in that call's metadata). The stream ends only if no valid
+// renewal arrives by the current grant's exp (+30 s clock skew): UNAUTHENTICATED. A renewal
+// whose grant no longer covers the stream's account ends the stream with PERMISSION_DENIED,
+// if that grant is at least as new (exp) as the newest one the stream has seen; an older
+// grant is refused (PERMISSION_DENIED) and the stream runs on.
+//
+// One connection (channel) carries at most 256 concurrent streams, unary calls included.
+// Calls past that are not refused: the client holds them until a stream ends, so they look
+// stalled. Leave headroom for unary calls, and send RenewStreamGrant on a channel of its own
+// (a renewal is keyed by stream id and grant sub, not by connection): a channel full of
+// streams cannot send the renewal that keeps them alive. Spread many accounts (one
+// StreamTicks + one StreamEvents each) over several channels, e.g. ~100 per channel.
+//
+// LISTENERS. gRPC is on by default (NODE_GRPC_ADDR sets the address, NODE_GRPC_ADDR=off
+// disables it). Plaintext is served on loopback only; bound anywhere else, the node requires
+// NODE_GRPC_TLS_CERT/_KEY or refuses to start (see the README for the container exception).
+//
+// ERRORS. A failed call returns a gRPC status whose `grpc-status-details-bin` carries a
+// google.rpc.ErrorInfo: `reason` = the API error code (UNAUTHORIZED, FORBIDDEN, NOT_FOUND,
+// VALIDATION_ERROR, SESSION_GONE, TIMEOUT, BROKER_UNREACHABLE, DATA_UNAVAILABLE, INTERNAL,
+// SYMBOL_NOT_FOUND, HISTORY_UNAVAILABLE, HISTORY_BUDGET_EXHAUSTED, BROKER_NOT_FOUND,
+// DISCOVERY_UNAVAILABLE),
+// `domain` = "tickerall.com", `metadata.httpStatus` = the HTTP status the same failure gets
+// on the HTTP API. The same code is also sent in the `x-tickerall-error-code` header.
+// A trade the broker or the node refused is NOT an error: the call succeeds and
+// TradeResult says ok=false / accepted=false, as over HTTP.
+// Statuses produced by the transport itself, not by an API handler, carry no ErrorInfo:
+// RESOURCE_EXHAUSTED (too many Health calls in flight), OUT_OF_RANGE (a request message over
+// the size limit), UNIMPLEMENTED (an unknown method).
+//
+// NULL vs ZERO. Fields marked `optional` are absent when the node has not received that
+// value; a present 0 is a real zero (an unfunded account has balance 0).
+
+syntax = "proto3";
+
+package tickerall.node.v1;
+
+// ---- health (no grant needed) -----------------------------------------------------------
+
+service HealthService {
+  // Liveness + build facts. Mirrors GET /healthz.
+  rpc Check(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  string status = 1;                   // "ok"
+  string node_version = 2;
+  reserved 3;
+  reserved "mode";
+  repeated string features = 4;        // the API areas this node serves
+  uint64 sessions = 5;                 // sessions held by this node (all consumers)
+}
+
+// ---- sessions ---------------------------------------------------------------------------
+
+service SessionService {
+  // Connect a broker account and keep it connected. Mirrors POST /v1/sessions.
+  // A failed connect returns UNAVAILABLE / BROKER_UNREACHABLE with the detail as the message.
+  // Do NOT auto-retry CreateSession (no client retry policy on it): a failure is often a
+  // wrong password, and brokers count repeated failed logins.
+  // Give it a deadline of at least 30 s; a call cancelled before it completes closes the session.
+  rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
+  // Sessions this grant may see. Mirrors GET /v1/sessions.
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+  // Mirrors GET /v1/sessions/:id.
+  rpc GetSession(SessionRef) returns (SessionInfo);
+  // Mirrors DELETE /v1/sessions/:id.
+  rpc CloseSession(SessionRef) returns (CloseSessionResponse);
+  // Hand a fresh grant (this call's metadata) to an open stream so it outlives the grant it
+  // was opened with. The stream must be yours (same grant `sub`): any other id is NOT_FOUND.
+  // A grant that no longer covers the stream's account ends the stream (PERMISSION_DENIED,
+  // also returned here) — unless it is older (exp) than the newest grant the stream has
+  // seen: then only this call fails (PERMISSION_DENIED) and the stream runs on. The two
+  // cases differ only in the message. A renewal never shortens a stream's lease, and a
+  // stream whose lease has already run out is not revived (UNAUTHENTICATED). Renew well
+  // before exp (e.g. at half the grant's lifetime) and retry on failure; an invalid grant (UNAUTHENTICATED)
+  // leaves the stream on its current lease.
+  rpc RenewStreamGrant(RenewStreamGrantRequest) returns (RenewStreamGrantResponse);
+}
+
+message RenewStreamGrantRequest {
+  string stream_id = 1;                // from the stream's `x-tickerall-stream-id` metadata
+}
+
+message RenewStreamGrantResponse {
+  // exp of the grant the stream now runs on (unchanged if this grant was not newer; the
+  // stream lasts until it + 30 s skew).
+  optional int64 valid_until_unix = 1;
+}
+
+message SessionRef {
+  string session_id = 1;
+}
+
+message CreateSessionRequest {
+  uint64 account = 1;        // broker login
+  string password = 2;       // broker password (held in memory only)
+  // Optional: pin one broker trade server. Leave empty and the node finds the addresses of
+  // `server` itself and tries them in order.
+  string host = 3;
+  optional uint32 port = 4;  // with `host` only; default 443
+  // Broker server name exactly as your MT5 app shows it (e.g. "MetaQuotes-Demo"). Required:
+  // it builds the "<server lowercased>/<login>" key checked against the grant's accountRefs,
+  // so an empty `server` is PERMISSION_DENIED even when `host` is set. Without `host` it is
+  // also the name the node looks up: an unknown name is NOT_FOUND (BROKER_NOT_FOUND, with
+  // near-matches in the message); a lookup that could not run is UNAVAILABLE
+  // (DISCOVERY_UNAVAILABLE).
+  string server = 5;
+}
+
+message CreateSessionResponse {
+  string session_id = 1;
+  bool warm = 2;
+  uint64 account = 3;
+  string detail = 4;
+}
+
+message ListSessionsRequest {}
+
+message ListSessionsResponse {
+  repeated SessionInfo sessions = 1;
+}
+
+message SessionInfo {
+  string session_id = 1;
+  uint64 account = 2;
+  string host = 3;
+  bool warm = 4;
+  bool alive = 5;
+  uint64 frames = 6;
+  uint64 uptime_secs = 7;
+  optional uint64 last_frame_secs_ago = 8;
+  optional AccountInfo account_info = 9;
+  uint64 positions_count = 10;
+  uint64 pending_count = 11;
+  uint64 history_positions_count = 12;
+  uint64 history_deals_count = 13;
+  uint64 ticks_count = 14;
+}
+
+message CloseSessionResponse {
+  bool closed = 1;
+  string session_id = 2;
+}
+
+// ---- read: account, positions, pending orders, live events -------------------------------
+
+service AccountService {
+  // The account snapshot (the account_info of GET /v1/sessions/:id). An account the node
+  // has not received yet comes back with every optional field absent and account_type "".
+  rpc GetAccount(SessionRef) returns (AccountInfo);
+  // Open positions, immediately consistent after a trade. Mirrors GET /v1/sessions/:id/positions.
+  rpc ListPositions(SessionRef) returns (ListPositionsResponse);
+  // Pending (limit/stop) orders.
+  rpc ListOrders(SessionRef) returns (ListOrdersResponse);
+  // Live position / account / pending-order changes for one session. The first messages are
+  // the current state (every open position as OPENED, the account, the order book), then one
+  // message per change. Ends with FAILED_PRECONDITION / SESSION_GONE when the session ends.
+  // Lives past its grant's exp only through RenewStreamGrant (see STREAMS above).
+  rpc StreamEvents(StreamEventsRequest) returns (stream AccountEvent);
+}
+
+message AccountInfo {
+  optional uint32 account = 1;
+  string account_type = 2;     // "Demo" | "Real" | "Contest" | "Preliminary" | "Unknown"
+  optional string name = 3;
+  optional string group = 4;
+  optional double balance = 5;
+  optional double equity = 6;
+  optional double margin_used = 7;
+  optional double free_margin = 8;
+  optional double margin_level = 9;
+  optional uint32 leverage = 10;
+}
+
+message Position {
+  uint64 ticket = 1;
+  string symbol = 2;
+  string side = 3;             // "Buy" | "Sell"
+  double volume = 4;           // lots
+  double open_price = 5;
+  double sl = 6;               // 0 = none
+  double tp = 7;               // 0 = none
+  int64 open_time_ms = 8;      // broker time, epoch ms
+  double commission = 9;
+}
+
+message ListPositionsResponse {
+  repeated Position positions = 1;
+}
+
+message PendingOrder {
+  uint64 ticket = 1;
+  string symbol = 2;
+  // MT5 ORDER_TYPE: 2 BUY_LIMIT, 3 SELL_LIMIT, 4 BUY_STOP, 5 SELL_STOP, 6 BUY_STOP_LIMIT,
+  // 7 SELL_STOP_LIMIT.
+  uint32 order_type = 3;
+  double volume = 4;
+  double price = 5;            // the order's open/activation price
+  double sl = 6;
+  double tp = 7;
+  int64 set_time_ms = 8;
+  string comment = 9;
+}
+
+message ListOrdersResponse {
+  repeated PendingOrder orders = 1;
+}
+
+message StreamEventsRequest {
+  string session_id = 1;
+  // Which event kinds to send. All false = all three.
+  bool positions = 2;
+  bool account = 3;
+  bool orders = 4;
+}
+
+enum PositionEventKind {
+  POSITION_EVENT_KIND_UNSPECIFIED = 0;
+  POSITION_EVENT_KIND_OPENED = 1;
+  POSITION_EVENT_KIND_UPDATED = 2;
+  POSITION_EVENT_KIND_CLOSED = 3;   // `position` carries only the ticket
+}
+
+message PositionUpdate {
+  PositionEventKind kind = 1;
+  Position position = 2;
+}
+
+message OrderBook {
+  repeated PendingOrder orders = 1;   // the full pending book after the change
+}
+
+message AccountEvent {
+  uint64 seq = 1;              // 1, 2, 3, ... per stream
+  int64 node_time_ms = 2;      // node clock when the change was seen (not broker time)
+  oneof event {
+    PositionUpdate position = 10;
+    AccountInfo account = 11;
+    OrderBook orders = 12;
+  }
+}
+
+// ---- quote: subscriptions, ticks, symbols -------------------------------------------------
+
+service QuoteService {
+  // Arm a symbol's tick subscription. Mirrors POST /v1/sessions/:id/subscribe: an unknown
+  // symbol is ok=false, not an error.
+  rpc Subscribe(SubscribeRequest) returns (SubscribeResponse);
+  // Latest bid/ask of every subscribed symbol. Mirrors GET /v1/sessions/:id/ticks.
+  rpc GetTicks(SessionRef) returns (GetTicksResponse);
+  // Subscribes the given symbols, then sends one Tick each time a symbol's bid or ask changes
+  // (first the current quote of each symbol that has one). An unknown symbol fails the call
+  // with NOT_FOUND before any tick. Ends with FAILED_PRECONDITION / SESSION_GONE when the
+  // session ends.
+  // Lives past its grant's exp only through RenewStreamGrant (see STREAMS above).
+  rpc StreamTicks(StreamTicksRequest) returns (stream Tick);
+  // Broker catalog symbol names, optionally filtered by a case-insensitive substring.
+  // Mirrors GET /v1/sessions/:id/symbols[?q=].
+  rpc ListSymbols(ListSymbolsRequest) returns (ListSymbolsResponse);
+}
+
+message SubscribeRequest {
+  string session_id = 1;
+  string symbol = 2;
+}
+
+message SubscribeResponse {
+  bool ok = 1;
+  string symbol = 2;
+  string detail = 3;
+}
+
+message Quote {
+  string symbol = 1;
+  optional double bid = 2;     // absent until the first tick
+  optional double ask = 3;
+}
+
+message GetTicksResponse {
+  repeated Quote quotes = 1;
+}
+
+message StreamTicksRequest {
+  string session_id = 1;
+  repeated string symbols = 2;
+}
+
+message Tick {
+  uint64 seq = 1;              // 1, 2, 3, ... per stream
+  string symbol = 2;
+  optional double bid = 3;
+  optional double ask = 4;
+  int64 node_time_ms = 5;      // node clock when the quote changed (not broker tick time)
+}
+
+message ListSymbolsRequest {
+  string session_id = 1;
+  optional string q = 2;
+}
+
+message ListSymbolsResponse {
+  repeated string symbols = 1;
+}
+
+// ---- history ------------------------------------------------------------------------------
+
+service HistoryService {
+  // Closed positions. Mirrors GET /v1/sessions/:id/history/positions.
+  rpc ListHistoryPositions(SessionRef) returns (ListHistoryPositionsResponse);
+  // Deals. Mirrors GET /v1/sessions/:id/history/deals.
+  rpc ListHistoryDeals(SessionRef) returns (ListHistoryDealsResponse);
+}
+
+message HistoryPosition {
+  uint64 position_id = 1;
+  string symbol = 2;
+  string side = 3;
+  double volume = 4;
+  double open_price = 5;
+  double close_price = 6;
+  int64 open_time_ms = 7;
+  int64 close_time_ms = 8;
+  double profit = 9;
+  double swap = 10;
+  double commission = 11;
+  uint64 deal_count = 12;
+}
+
+message ListHistoryPositionsResponse {
+  repeated HistoryPosition positions = 1;
+}
+
+message HistoryDeal {
+  uint64 ticket = 1;
+  string symbol = 2;
+  uint32 entry = 3;            // MT5 DEAL_ENTRY (0 IN, 1 OUT, 2 INOUT, 3 OUT_BY)
+  uint32 action = 4;           // MT5 DEAL_TYPE (0 BUY, 1 SELL, 2 BALANCE, ...)
+  double volume = 5;
+  double price = 6;
+  double stop_loss = 7;
+  double take_profit = 8;
+  int64 time_ms = 9;
+  uint64 related_ticket = 10;
+}
+
+message ListHistoryDealsResponse {
+  repeated HistoryDeal deals = 1;
+}
+
+// ---- candles ------------------------------------------------------------------------------
+
+service CandleService {
+  // Deep-history OHLC. Mirrors GET /v1/sessions/:id/candles. Range = [from, to] when both are
+  // set and from < to, else a `hours` lookback from now (default 24, clamped to 0.1..720).
+  rpc GetCandles(GetCandlesRequest) returns (GetCandlesResponse);
+}
+
+message GetCandlesRequest {
+  string session_id = 1;
+  string symbol = 2;
+  optional string timeframe = 3;   // M1, M5, M15, M30, H1, H4, D1, ...; default M5
+  optional double hours = 4;
+  optional int64 from = 5;         // unix seconds
+  optional int64 to = 6;           // unix seconds
+}
+
+message Candle {
+  int64 timestamp = 1;         // bar open, unix seconds
+  double open = 2;
+  double high = 3;
+  double low = 4;
+  double close = 5;
+  uint64 volume = 6;
+}
+
+message GetCandlesResponse {
+  repeated Candle candles = 1;     // oldest first
+}
+
+// ---- trade --------------------------------------------------------------------------------
+
+// Every call is refused with PERMISSION_DENIED / FORBIDDEN for a readOnly grant. The node
+// currently executes trades only on accounts the broker reports as demo accounts; anything
+// else comes back as ok=false with the reason in `detail`.
+service TradeService {
+  // Market order. Mirrors POST /v1/sessions/:id/trades/open.
+  rpc OpenMarket(OpenMarketRequest) returns (TradeResult);
+  // Close (or partially close) a position. Mirrors POST /v1/sessions/:id/trades/close.
+  rpc ClosePosition(ClosePositionRequest) returns (TradeResult);
+  // Set a position's SL/TP.
+  rpc ModifyPosition(ModifyPositionRequest) returns (TradeResult);
+  // Place a pending (limit/stop) order.
+  rpc PlacePendingOrder(PlacePendingOrderRequest) returns (TradeResult);
+  // Change a pending order's price/SL/TP (limit/stop; a stop-limit modify is refused).
+  rpc ModifyOrder(ModifyOrderRequest) returns (TradeResult);
+  // Cancel a pending order.
+  rpc CancelOrder(CancelOrderRequest) returns (TradeResult);
+}
+
+message OpenMarketRequest {
+  string session_id = 1;
+  string symbol = 2;
+  bool buy = 3;
+  double volume = 4;
+  optional double sl = 5;
+  optional double tp = 6;
+  optional string comment = 7;
+}
+
+message ClosePositionRequest {
+  string session_id = 1;
+  uint64 ticket = 2;
+  optional double volume = 3;      // absent = the whole position
+}
+
+message ModifyPositionRequest {
+  string session_id = 1;
+  uint64 ticket = 2;
+  double sl = 3;                   // 0 = remove
+  double tp = 4;                   // 0 = remove
+}
+
+message PlacePendingOrderRequest {
+  string session_id = 1;
+  string symbol = 2;
+  uint32 order_type = 3;           // MT5 ORDER_TYPE 2..7 (see PendingOrder.order_type)
+  double volume = 4;
+  double price = 5;
+  optional double trigger_price = 6;   // stop-limit trigger
+  optional double sl = 7;
+  optional double tp = 8;
+  optional uint32 time_type = 9;       // MT5 ORDER_TIME (0 GTC = default)
+  optional string comment = 10;
+}
+
+message ModifyOrderRequest {
+  string session_id = 1;
+  uint64 ticket = 2;
+  double price = 3;
+  double sl = 4;                   // 0 = none
+  double tp = 5;                   // 0 = none
+}
+
+message CancelOrderRequest {
+  string session_id = 1;
+  uint64 ticket = 2;
+}
+
+message TradeResult {
+  bool ok = 1;                     // the command ran (not refused, no I/O error)
+  bool accepted = 2;               // the broker executed it
+  optional uint64 position_ticket = 3;
+  optional uint64 order_ticket = 4;
+  optional uint32 retcode = 5;
+  optional string reject_reason = 6;
+  string detail = 7;
+}

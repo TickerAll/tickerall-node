@@ -1,0 +1,22 @@
+{
+  "name": "tickerall-node-recipes",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "ticks": "tsx ticks.ts",
+    "events": "tsx events.ts",
+    "export": "tsx export.ts",
+    "demo-trade": "tsx demo-trade.ts",
+    "multi-account": "tsx multi-account.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.12.0",
+    "@grpc/proto-loader": "^0.7.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0"
+  }
+}

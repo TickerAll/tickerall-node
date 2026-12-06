@@ -1,0 +1,61 @@
+# TickerAll Node plus your app, on one machine with docker compose.
+#
+# The app reaches the node by its service name (node:8081) on this project's own network.
+# The node publishes no port, so the plaintext connection never leaves the machine. (For an
+# app on another machine, use the TLS variant in ../docker/compose.yml instead.)
+#
+# Before the first start, store your node token in the volume once:
+#   docker compose run --rm -it node login
+# Then put your settings in .env next to this file (see .env.example) and:
+#   docker compose up -d --build
+#   docker compose logs -f app
+#
+# Staging (early access): in the node service, comment out the production `image:` line,
+# uncomment the staging `image:` line below it, and uncomment TICKERALL_API_URL. Sign in to
+# the staging registry first (docker login registry.staging.tickerall.com -u node).
+# TICKERALL_API_URL applies to `docker compose run --rm -it node login` too, so switch it
+# before that. In .env, set TICKERALL_API_URL=https://api.staging.tickerall.com for the app.
+name: tickerall-app
+
+services:
+  node:
+    image: registry.tickerall.com/tickerall/node:latest
+    # image: registry.staging.tickerall.com/tickerall/node:latest   # staging
+    container_name: tickerall-node     # one node per licence: stop any other node first
+    restart: unless-stopped
+    environment:
+      TICKERALL_NODE_KEY_FILE: /data/node-token
+      # TICKERALL_API_URL: https://api.staging.tickerall.com                    # staging
+      # Plaintext on the container's own address. Safe here only because no port is
+      # published: never add a `ports:` entry to this service while this is set.
+      NODE_ALLOW_PLAINTEXT: "1"
+    volumes:
+      - node-data:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  app:
+    build:
+      context: ../..                    # the repository root, so the build can read proto/
+      dockerfile: examples/compose-app/app/Dockerfile
+    # Restarts after a dropped stream, but not after a refused login or missing settings: the
+    # app exits 0 for those on purpose, because brokers count repeated failed logins.
+    restart: on-failure
+    depends_on:
+      node:
+        condition: service_healthy      # the image's built-in health check
+    environment:                        # values from .env; the app reports any that are missing
+      NODE_GRPC_ADDR: node:8081
+      TICKERALL_API_KEY: ${TICKERALL_API_KEY:-}
+      TICKERALL_API_URL: ${TICKERALL_API_URL:-https://api.tickerall.com}
+      MT5_LOGIN: ${MT5_LOGIN:-}
+      MT5_PASSWORD: ${MT5_PASSWORD:-}
+      MT5_SERVER: ${MT5_SERVER:-}
+      SYMBOL: ${SYMBOL:-EURUSD}
+
+volumes:
+  node-data:
+    name: tickerall-node-data          # the same volume the installer uses

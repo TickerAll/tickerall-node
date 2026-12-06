@@ -1,0 +1,17 @@
+# Generated Python client
+examples/python/tickerall/
+examples/python/.venv/
+examples/recipes/python/tickerall/
+examples/recipes/python/.venv/
+examples/bot-skeleton/tickerall/
+examples/bot-skeleton/.venv/
+__pycache__/
+# Node.js
+examples/typescript/node_modules/
+examples/recipes/typescript/node_modules/
+# Example settings and output
+examples/compose-app/.env
+examples/recipes/*/*.csv
+examples/recipes/*/accounts.txt
+# Rust
+examples/rust/target/

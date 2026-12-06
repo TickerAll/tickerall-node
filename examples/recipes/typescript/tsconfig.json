@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "files": ["node-client.ts", "ticks.ts", "events.ts", "export.ts", "demo-trade.ts", "multi-account.ts"]
+}
