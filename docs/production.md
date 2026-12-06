@@ -27,7 +27,7 @@ docker compose up -d
 
 On TickerAll's staging environment, sign in to `registry.staging.tickerall.com` instead. In the
 compose file, comment out the production `image:` line, uncomment the staging `image:` line and
-`ATLAS_BASE`, and do this before running `login`.
+`TICKERALL_API_URL`, and do this before running `login`.
 
 The file has two variants: plaintext published on `127.0.0.1` (the app runs on the same
 machine), and TLS published on all interfaces (the app runs elsewhere).
@@ -90,19 +90,17 @@ logging options (the compose file keeps 5 files of 20 MB).
 - `latest` is the current release. Upgrade with `docker compose pull && docker compose up -d`,
   or by re-running the installer.
 - To control upgrades, pin the image by digest:
-  `docker inspect --format '{{index .RepoDigests 0}}' registry.tickerall.com/tickerall/tickerall-rs-node:latest`
-  gives `registry.tickerall.com/tickerall/tickerall-rs-node@sha256:...`; use that as `image:`.
+  `docker inspect --format '{{index .RepoDigests 0}}' registry.tickerall.com/tickerall/node:latest`
+  gives `registry.tickerall.com/tickerall/node@sha256:...`; use that as `image:`.
 - A restart closes all sessions. Upgrade in a quiet period, and have your app reopen its
   sessions when the node comes back (it does not keep broker passwords across restarts).
 
 ## Data volume
 
-`/data` holds the node token (`node-token`) and the node's ID (`node-id`), both mode `0600`,
-owned by uid `10001`. A volume created by an older image has the ID in a file called `hwid`
-instead: the node copies it to `node-id` unchanged on its first start and leaves the old file
-in place. Back it up with the rest of the machine's configuration. If you replace
-it, either restore it or ask support to reset the licence binding. A bind mount instead of a
-named volume must be `chown 10001:10001` first.
+`/data` holds the node token (`node-token`) and the node's ID (`node-id`, plus a copy the node
+keeps for older versions), all mode `0600`, owned by uid `10001`. Back it up with the rest of
+the machine's configuration. If you replace it, either restore it or ask support to reset the
+licence binding. A bind mount instead of a named volume must be `chown 10001:10001` first.
 
 ## Sessions and broker accounts
 

@@ -49,8 +49,7 @@ appears:
 | Installer | `https://tickerall.com/install-node` | `https://staging.tickerall.com/install-node` |
 | Registry | `registry.tickerall.com` | `registry.staging.tickerall.com` |
 | API (grants) | `https://api.tickerall.com` | `https://api.staging.tickerall.com` |
-| Node setting `ATLAS_BASE` | unset (the default) | `https://api.staging.tickerall.com` |
-| Examples setting `TICKERALL_API_URL` | unset (the default) | `https://api.staging.tickerall.com` |
+| Node and examples setting `TICKERALL_API_URL` | unset (the default) | `https://api.staging.tickerall.com` |
 
 What is different on staging:
 
@@ -69,7 +68,7 @@ What is different on staging:
   without notice and has no uptime commitment.
 - **Moving to production later:** create a node token on the production page, run the
   production installer and answer `y` when it asks to replace the stored token (or, by hand,
-  run `login` again without `ATLAS_BASE` and start the node without it), and unset
+  run `login` again without `TICKERALL_API_URL` and start the node without it), and unset
   `TICKERALL_API_URL` in your app. Your API key stays the same. The production licence binds
   the node on its first sign-in there; no binding reset is needed.
 
@@ -97,22 +96,22 @@ export TICKERALL_API_URL=https://api.staging.tickerall.com
 ```
 
 By hand, the only differences from [Option B](#option-b-by-hand) are the registry host and
-`ATLAS_BASE`. **Every** `docker run` of the node image needs `-e ATLAS_BASE=...` on staging:
-the `login` step, the node itself, and the TLS setup in
+`TICKERALL_API_URL`. **Every** `docker run` of the node image needs
+`-e TICKERALL_API_URL=...` on staging: the `login` step, the node itself, and the TLS setup in
 [Reaching the node from other machines](#reaching-the-node-from-other-machines-tls). Without it
 they sign in to production, where your staging token is unknown (exit code 3):
 
 ```sh
-IMAGE=registry.staging.tickerall.com/tickerall/tickerall-rs-node:latest
+IMAGE=registry.staging.tickerall.com/tickerall/node:latest
 API=https://api.staging.tickerall.com
 
 docker login registry.staging.tickerall.com -u node     # paste the staging node token
 docker pull "$IMAGE"
-docker run -it --rm -v tickerall-node-data:/data -e ATLAS_BASE="$API" "$IMAGE" login
+docker run -it --rm -v tickerall-node-data:/data -e TICKERALL_API_URL="$API" "$IMAGE" login
 docker run -d --name tickerall-node --restart unless-stopped \
   -v tickerall-node-data:/data \
   -e TICKERALL_NODE_KEY_FILE=/data/node-token \
-  -e ATLAS_BASE="$API" \
+  -e TICKERALL_API_URL="$API" \
   -e NODE_ALLOW_PLAINTEXT=1 \
   -p 127.0.0.1:8080:8080 \
   -p 127.0.0.1:8081:8081 \
@@ -164,7 +163,7 @@ You can read the script before running it: `curl -fsSL https://tickerall.com/ins
 ### Option B: by hand
 
 ```sh
-IMAGE=registry.tickerall.com/tickerall/tickerall-rs-node:latest
+IMAGE=registry.tickerall.com/tickerall/node:latest
 
 # 1. Sign in to the TickerAll registry with your node token (any user name works).
 docker login registry.tickerall.com -u node        # paste the node token as the password
@@ -340,7 +339,7 @@ The node is configured with environment variables on `docker run` (`-e NAME=valu
 | `NODE_ALLOW_PLAINTEXT` | unset | `1` (or `true`) allows plaintext on a non-loopback address. Only for a container whose ports are published on `127.0.0.1`. Any other value refuses to start. |
 | `TICKERALL_NODE_KEY_FILE` | unset | File holding the node token (the installer uses `/data/node-token`). |
 | `TICKERALL_NODE_KEY` | unset | The node token itself, for orchestrators that inject secrets as environment. Prefer the file. |
-| `ATLAS_BASE` | unset (production, `https://api.tickerall.com`) | The TickerAll API the node signs in to. `https://api.staging.tickerall.com` for staging; set it on `login` too. See [Production or staging](#production-or-staging). |
+| `TICKERALL_API_URL` | unset (production, `https://api.tickerall.com`) | The TickerAll API the node signs in to. `https://api.staging.tickerall.com` for staging; set it on `login` too. See [Production or staging](#production-or-staging). |
 
 The rule behind the listener settings: **plaintext on loopback only.** A listener bound to
 anything other than `127.0.0.0/8`, `::1` or `localhost` needs its TLS certificate and key, or
@@ -364,11 +363,12 @@ docker run -d --name tickerall-node --restart unless-stopped \
   -e NODE_TLS_CERT=/tls/cert.pem -e NODE_TLS_KEY=/tls/key.pem \
   -e NODE_GRPC_TLS_CERT=/tls/cert.pem -e NODE_GRPC_TLS_KEY=/tls/key.pem \
   -p 8080:8080 -p 8081:8081 \
-  registry.tickerall.com/tickerall/tickerall-rs-node:latest
+  registry.tickerall.com/tickerall/node:latest
 ```
 
 - Do **not** set `NODE_ALLOW_PLAINTEXT` here.
-- On staging, use the staging image and add `-e ATLAS_BASE=https://api.staging.tickerall.com`
+- On staging, use the staging image and add
+  `-e TICKERALL_API_URL=https://api.staging.tickerall.com`
   ([Production or staging](#production-or-staging)).
 - The certificate must name the host your clients connect to. The key file must be readable by
   the container user (uid `10001`).
@@ -384,7 +384,7 @@ More (docker compose, logs, monitoring): [docs/production.md](docs/production.md
 
 ```sh
 # Upgrade: run the installer again, or by hand:
-docker pull registry.tickerall.com/tickerall/tickerall-rs-node:latest
+docker pull registry.tickerall.com/tickerall/node:latest
 docker rm -f tickerall-node
 docker run -d --name tickerall-node ...        # the same command as before; keep the volume
 
@@ -405,10 +405,10 @@ again.
 |---|---|---|
 | `docker login` / `docker pull`: `401 Unauthorized` | The registry did not accept the token: mistyped, rotated or revoked. | Copy the current token from the dashboard (rotate it if lost), `docker login` again. |
 | `docker login` / `docker pull`: `403 Forbidden`, "does not hold the Node licence" | Your account does not have the Node licence (or not any more). | Check the dashboard page; contact us. |
-| The node exits at start with *node token revoked or invalid* (exit code 3) | The stored token was rotated or revoked, or it belongs to the other environment (a staging token with `ATLAS_BASE` unset, or the reverse). | Check `ATLAS_BASE` matches where the token came from ([Production or staging](#production-or-staging)). Otherwise re-run the installer, or `docker run -it --rm -v tickerall-node-data:/data <image> login` (on staging add `-e ATLAS_BASE=https://api.staging.tickerall.com`), then start the node again. |
+| The node exits at start with *node token revoked or invalid* (exit code 3) | The stored token was rotated or revoked, or it belongs to the other environment (a staging token with `TICKERALL_API_URL` unset, or the reverse). | Check `TICKERALL_API_URL` matches where the token came from ([Production or staging](#production-or-staging)). Otherwise re-run the installer, or `docker run -it --rm -v tickerall-node-data:/data <image> login` (on staging add `-e TICKERALL_API_URL=https://api.staging.tickerall.com`), then start the node again. |
 | `docker login` / `docker pull`: `401` with a token that works on the other registry | Staging tokens only work on `registry.staging.tickerall.com`, production tokens only on `registry.tickerall.com`. | Use the registry of the environment the token came from. |
 | The node exits with *licence missing* (exit code 4) | The licence is missing on your account. | Contact us. |
-| The node exits with `HWID_MISMATCH` (exit code 5) | The licence is bound to another node (another machine, or a lost data volume). | Start it with the original volume, or ask support to reset the binding. |
+| The node exits with *the licence is bound to another node* (exit code 5) | The licence is bound to another node (another machine, or a lost data volume). | Start it with the original volume, or ask support to reset the binding. |
 | The node exits with exit code 6 | It could not reach TickerAll. | Check outbound HTTPS from the machine (proxy, firewall, DNS). |
 | The node refuses to start: *is not a loopback address and no TLS is configured* | A listener is bound off loopback without TLS. | Set the TLS certificate and key, or `NODE_ALLOW_PLAINTEXT=1` with ports published on `127.0.0.1` only. |
 | The node refuses to start: `NODE_ALLOW_PLAINTEXT` invalid | The flag must be exactly `1` or `true`. | Fix the value. |

@@ -61,7 +61,7 @@ half the lifetime, and use it for all calls in between. The node accepts a grant
 | 400 | `VALIDATION_ERROR` | The body is not valid. |
 | 401 | `UNAUTHORIZED` | Missing or invalid API key. |
 | 403 | `NOT_LICENSED` | This account holds no active licence, or its node has never started. |
-| 503 | `FAT_SDK_DISABLED` | The self-hosted node is not available right now. |
+| 503 | `NODE_UNAVAILABLE` | The self-hosted node is not available right now. |
 | 502 | | Temporary failure on TickerAll's side; retry with backoff. |
 
 Grants can be requested only by the account that holds the licence, with any of its API keys.
@@ -213,7 +213,7 @@ with the code.
 | 410 | `SESSION_GONE` | The session ended (e.g. the broker closed it). Open a new one. |
 | 422 | `BROKER_NOT_FOUND` | Opening a session: no broker server with that name. |
 | 502 | `BROKER_UNREACHABLE` | The broker refused or could not be reached. |
-| 502 | `DATA_UNAVAILABLE` | The node could not read the requested data from the broker connection; retry, or reopen the session. (Earlier images called it `ENGINE_ERROR`.) |
+| 502 | `DATA_UNAVAILABLE` | The node could not read the requested data from the broker connection; retry, or reopen the session. |
 | 503 | `DISCOVERY_UNAVAILABLE` | Opening a session: the server directory could not be reached. Retry later, or pass `host`. |
 | 503 | `HISTORY_UNAVAILABLE` | Candles: the symbol list is still loading; retry in a few seconds (`Retry-After`). |
 | 504 | `TIMEOUT` | The broker did not answer in time. |
