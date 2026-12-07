@@ -304,6 +304,7 @@ More examples:
 | Recipe: multi-account | [examples/recipes](examples/recipes) | One grant for several accounts, a session, balance and tick each (Python, TypeScript) |
 | Template: compose app | [examples/compose-app](examples/compose-app) | The node plus your app in docker compose, no port published |
 | Template: bot skeleton | [examples/bot-skeleton](examples/bot-skeleton) | Signal, risk caps and orders; read-only unless `DEMO_TRADE=1` on a demo account (Python) |
+| Benchmark | [examples/benchmark](examples/benchmark) | Latency in ms of unary calls (gRPC and HTTP), tick delivery, session open and, opt-in on a demo account, trades (Python, Go) |
 
 They all read the same environment:
 

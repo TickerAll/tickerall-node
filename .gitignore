@@ -5,6 +5,8 @@ examples/recipes/python/tickerall/
 examples/recipes/python/.venv/
 examples/bot-skeleton/tickerall/
 examples/bot-skeleton/.venv/
+examples/benchmark/python/tickerall/
+examples/benchmark/python/.venv/
 __pycache__/
 # Node.js
 examples/typescript/node_modules/

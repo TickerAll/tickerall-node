@@ -21,6 +21,7 @@ not in this repository.
 | `examples/docker` | The node alone in docker compose. |
 | `examples/compose-app` | The node plus a sample app container, no port published. |
 | `examples/bot-skeleton` | A trading-bot skeleton with risk caps; read-only unless `DEMO_TRADE=1` on a demo account. |
+| `examples/benchmark/{python,go}` | Latency benchmark (`bench.py`, `go run .`): unary calls, tick delivery, session open, demo trades (opt-in, `BENCH_TRADES`). The Go one imports the Go quickstart's `gen/`. |
 
 When code and docs disagree, `node.proto` and `docs/api.md` describe the node's behaviour.
 
@@ -47,7 +48,7 @@ When code and docs disagree, `node.proto` and `docs/api.md` describe the node's 
   broker does not report as demo (`account_type` `"Demo"`). Check `account_type` before any
   trade code path, use the smallest volume, and close what you open. Never write code that
   trades a real account on the user's behalf without their explicit instruction, and never run
-  trading code (`DEMO_TRADE=1`) yourself unless the user asks.
+  trading code (`DEMO_TRADE=1`, the benchmark's `BENCH_TRADES`) yourself unless the user asks.
 - **Let the node enforce limits.** Request a `readOnly: true` grant for anything that does not
   trade, and set `maxLots` when it does; the node refuses what the grant does not allow (the
   bot skeleton does this).
@@ -92,11 +93,15 @@ export SYMBOL=EURUSD                                          # optional
 | TypeScript | `npm install` (Node.js 18+; the proto loads at run time) | `npm start` |
 | Go | Go 1.22+; stubs are checked in under `gen/` | `go run .` |
 | Rust | current stable toolchain; `build.rs` compiles the proto | `cargo run --release` |
+| Benchmark, Python | as for Python, in `examples/benchmark/python` (stubs: `-I ../../../proto`) | `python bench.py` |
+| Benchmark, Go | Go 1.22+; uses `examples/go/gen` through a `replace` in its `go.mod` | `go run .` |
 
 In the gRPC quickstarts, `PRINT_TICKS=all` prints every streamed tick (default: the first 3)
 and `STREAM_SECONDS` sets how long they stream. `DEMO_TRADE=1` adds a small open-and-close trade (demo accounts
 only). Recipes: `python <recipe>.py` or `npm run <recipe>` in `examples/recipes/<language>`
-(settings in `examples/recipes/README.md`). A running node is needed:
+(settings in `examples/recipes/README.md`). Benchmark: `BENCH=baseline,unary,ticks,open,trade` picks
+the measurements (default `unary,ticks`); trades run only with `BENCH_TRADES=N` on a demo account
+(settings in `examples/benchmark/README.md`). A running node is needed:
 `curl -s http://127.0.0.1:8080/healthz` returns `{"status":"ok",...}` when it is ready.
 
 ## Changing this repository
@@ -104,23 +109,24 @@ only). Recipes: `python <recipe>.py` or `npm run <recipe>` in `examples/recipes/
 - Keep examples small, env-driven and consistent: the same variable names, the same grant
   and session flow, and the same output style across languages. A behaviour added to one
   quickstart belongs in the others; recipes share their helper rather than repeating it.
-- Long-running code that trades (the recipes, the bot skeleton) checks
+- Long-running code that trades (the recipes, the bot skeleton, the benchmark) checks
   `account_type == "Demo"` immediately before each open, modify and close, cleans up what it
   opened on Ctrl-C/SIGTERM, and never closes a position it did not open. The quickstarts check
   once, then open and close straight away. Long-running containers must not restart into a
   failed login (see `examples/compose-app`).
 - `proto/tickerall/node/v1/node.proto` must stay identical to the contract the node serves.
   The Go stubs under `examples/go/gen/` are the only generated code checked in: regenerate
-  them with `examples/go/generate.sh` after a proto change. Python generates its stubs at
-  setup; TypeScript and Rust compile the proto at run or build time.
+  them with `examples/go/generate.sh` after a proto change (the Go benchmark imports them
+  too). Python generates its stubs at setup; TypeScript and Rust compile the proto at run or
+  build time.
 - Update `README.md` and `docs/api.md` in the same change as any example or contract change.
 - Check before committing:
   - `sh -n examples/curl/*.sh`
-  - `python -m py_compile examples/python/*.py examples/recipes/python/*.py examples/bot-skeleton/*.py examples/compose-app/app/*.py`
+  - `python -m py_compile examples/python/*.py examples/recipes/python/*.py examples/bot-skeleton/*.py examples/compose-app/app/*.py examples/benchmark/python/*.py`
   - after `npm install`, `npx tsc --noEmit` in `examples/typescript` and
     `examples/recipes/typescript`
   - `docker compose config -q` in `examples/docker` and `examples/compose-app`
-  - `go vet ./...` in `examples/go`
+  - `go vet ./...` and `gofmt -l .` in `examples/go` and `examples/benchmark/go`
   - `cargo build` in `examples/rust`
 - Don't commit generated build output (`.venv/`, `node_modules/`, `target/`, the
   `package-lock.json` files `npm install` creates, generated Python stubs) or anything holding
