@@ -127,12 +127,14 @@ With docker compose, follow the staging notes at the top of
 From nothing to the examples and the benchmark on your own machine. You need Docker access (the
 `docker` group or `sudo`), Python 3.9+ with `venv`, and Go 1.22+.
 
-1. **Install or update the node**, then check it. Running the installer again updates the node
-   and keeps the stored node token (answer `N`, the default, when it offers to replace it) and
-   the licence binding (the node's data volume stays).
+1. **Install or update the node**, then check it. The first time, create a node token first
+   (step 1 of the [staging quick start](#staging-quick-start)); the installer asks for it once.
+   Running the installer again updates the node and keeps the stored node token (answer `N`,
+   the default, when it offers to replace it) and the licence binding (the node's data volume
+   stays).
 
    ```sh
-   curl -fsSL https://staging.tickerall.com/install-node | sh   # production: https://tickerall.com/install-node
+   curl -fsSL https://staging.tickerall.com/install-node | sh   # production (once production opens): https://tickerall.com/install-node
    curl -s http://127.0.0.1:8080/healthz
    ```
 

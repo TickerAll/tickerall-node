@@ -221,11 +221,12 @@ class Bot:
         if not LIVE:
             log(f"  WOULD open {side} {LOTS} {SYMBOL} (read-only; DEMO_TRADE=1 to act on a demo account)")
             return
-        if not self.is_demo() or STOP.is_set():
+        # If the reply never comes (timeout) or carries no ticket, this snapshot finds the position.
+        before = self.position_tickets()
+        if not self.is_demo() or STOP.is_set():  # the last check: the order goes out right after
             return
         held = "Buy" if side == "buy" else "Sell"
-        # If the reply never comes (timeout) or carries no ticket, this snapshot finds the position.
-        self.unconfirmed = (self.position_tickets(), held)
+        self.unconfirmed = (before, held)
         r = self.trades.OpenMarket(
             pb.OpenMarketRequest(session_id=self.session_id, symbol=SYMBOL, buy=side == "buy", volume=LOTS),
             metadata=self.grant.metadata(), timeout=30)  # an error leaves it unconfirmed for the cleanup
@@ -243,7 +244,7 @@ class Bot:
         return {p.ticket for p in self.accounts.ListPositions(self.ref, metadata=self.grant.metadata(), timeout=10).positions}
 
     def find_unconfirmed(self):
-        """Record the position of an order whose reply had no ticket. Only a position that was
+        """Record and return the position of an order whose reply had no ticket (or None). Only a position that was
         not listed before the order counts, with the same symbol, side and volume and no SL/TP
         (the bot sets none); at most one, the newest. None after 5 s means it was not filled.
         An identical position another app opened in those seconds could be taken for it."""
@@ -255,12 +256,13 @@ class Bot:
             if new:
                 ticket = max(new, key=lambda p: (p.open_time_ms, p.ticket)).ticket
                 self.mine[ticket] = held
+                self.unconfirmed = None
                 log(f"  unconfirmed order: found position {ticket}")
-                break
+                return ticket
             time.sleep(0.5)
-        else:
-            log("  unconfirmed order: no new position, nothing was filled")
         self.unconfirmed = None
+        log("  unconfirmed order: no new position, nothing was filled")
+        return None
 
     def close(self, ticket, what):
         if not self.is_demo():
@@ -272,12 +274,24 @@ class Bot:
             del self.mine[ticket]
 
     def close_mine(self):
-        """On exit: close what this bot opened (demo only), including the position of an order
-        whose reply was lost."""
-        if self.unconfirmed is not None:
-            self.find_unconfirmed()
+        """On exit: close what this bot opened (demo only). The known positions first, then the
+        one of an order whose reply was lost; one failed call does not stop the others."""
         for ticket in list(self.mine):
-            self.close(ticket, "opened by this bot")
+            self.try_close(ticket, "opened by this bot")
+        if self.unconfirmed is not None:
+            try:
+                ticket = self.find_unconfirmed()
+            except grpc.RpcError as e:
+                log(f"  could not look for the unconfirmed order: {e.code().name} {e.details()}")
+                return
+            if ticket is not None:
+                self.try_close(ticket, "unconfirmed order")
+
+    def try_close(self, ticket, what):
+        try:
+            self.close(ticket, what)
+        except grpc.RpcError as e:
+            log(f"  could not close {ticket}: {e.code().name} {e.details()}")
 
 
 def main():
@@ -287,6 +301,8 @@ def main():
     channel, renew_channel = open_channel(), open_channel(own_connection=True)
     grant = Grant()
     sessions = rpc.SessionServiceStub(channel)
+    if STOP.is_set():  # a signal before the session exists: no broker login needed
+        return
 
     # Never retry CreateSession automatically: brokers count repeated failed logins.
     req = pb.CreateSessionRequest(account=LOGIN, password=PASSWORD, server=SERVER)
@@ -318,11 +334,10 @@ def main():
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if stream is not None:
             stream.cancel()
-        try:
-            bot.close_mine()
-        except grpc.RpcError as e:
-            log(f"could not close {sorted(bot.mine)}"
-                f"{' or find the unconfirmed order' if bot.unconfirmed else ''}: {e.code().name} {e.details()}")
+        bot.close_mine()
+        if bot.mine or bot.unconfirmed:
+            log(f"LEFT OPEN: {sorted(bot.mine)}{' and an unconfirmed order' if bot.unconfirmed else ''}; "
+                f"close them in your MT5 app")
         done.set()
         sessions.CloseSession(bot.ref, metadata=grant.metadata(), timeout=10)
         log("session closed")

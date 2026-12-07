@@ -157,9 +157,9 @@ the clocks disagree and the delivery numbers are not valid.
   rows of the two implementations before comparing anything else.
 - **The rate cap.** At 50 calls per second the machine sits idle between calls, and each call
   pays to wake it (CPU power saving, scheduling). Back to back (`BENCH_RATE=0`) the same call is
-  often several times faster. On the machine of the sample below, Go's `Health.Check` took
-  0.48 ms (p50) at 50/s and 0.16 ms back to back. Pick the setting that matches how your app
-  calls the node.
+  often several times faster. In the sample below Go's `Health.Check` took 0.55 ms (p50) at
+  50/s; a separate run of 1,000 calls on the same machine gave 0.48 ms at 50/s and 0.16 ms back
+  to back. Pick the setting that matches how your app calls the node.
 - **Concurrency.** More calls in flight raise `per s` until the client or the node's machine
   runs out of CPU; past that point latency grows. `HealthService.Check` is limited to 4 calls in
   flight per connection, so the baseline uses at most 4 workers for it.

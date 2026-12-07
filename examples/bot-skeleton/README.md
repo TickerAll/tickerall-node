@@ -15,6 +15,11 @@ order's reply is lost or carries no ticket, the bot finds the position by compar
 account's positions before and after the order: one new ticket with the same symbol, side and
 volume and no SL/TP.
 
+Cleanup usually takes about a second, but calls that run into their timeouts (30 s for the
+order in flight, up to 40 s per close) can take longer than the 10 s `docker stop` waits by
+default before it kills the bot, leaving positions open. Give it time: `docker stop -t 60`,
+`stop_grace_period: 60s` in compose, or `TimeoutStopSec=60` under systemd.
+
 Needs Python 3.9 or newer and a running TickerAll Node.
 
 ```sh
