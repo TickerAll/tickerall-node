@@ -7,6 +7,7 @@ RenewStreamGrant on a connection of its own.
 
 import json
 import os
+import signal
 import sys
 import threading
 import urllib.request
@@ -179,6 +180,7 @@ class Node:
 
     def close(self):
         """Close the sessions this process opened (not reused ones) and the channels."""
+        ignore_signals()
         self._stop.set()
         for session_id in self._owned:
             try:
@@ -188,6 +190,13 @@ class Node:
                 print(f"CloseSession {session_id}: {e.code().name} {e.details()}")
         self.channel.close()
         self.renew_channel.close()
+
+
+def ignore_signals():
+    """From here on, Ctrl-C and SIGTERM no longer interrupt: cleanup runs to the end."""
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def error_code(e):

@@ -262,6 +262,9 @@ def main():
         if e.code() != grpc.StatusCode.CANCELLED:
             log(f"stopped: {e.code().name} {e.details()}")
     finally:
+        # A second Ctrl-C (or SIGTERM) must not cut the cleanup short.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if stream is not None:
             stream.cancel()
         try:

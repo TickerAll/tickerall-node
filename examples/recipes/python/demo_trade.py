@@ -14,7 +14,7 @@ import time
 
 import grpc
 
-from node_client import Node, account_from_env, env, opt, pb
+from node_client import Node, account_from_env, env, ignore_signals, opt, pb
 
 VOLUME = 0.01  # the smallest volume; most brokers' minimum
 
@@ -125,6 +125,7 @@ def main():
     except grpc.RpcError as e:
         raise SystemExit(f"gRPC error: {e.code().name} {e.details()}")
     finally:
+        ignore_signals()  # a second Ctrl-C must not cut the cleanup short
         # Close what this run opened. If an order went out without a confirmed ticket
         # (timeout, Ctrl-C), look for the one new position it made; none means no fill.
         try:

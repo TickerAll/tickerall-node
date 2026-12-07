@@ -141,6 +141,9 @@ def main():
             # The session ended or the node went away: exit 1, Docker restarts the app.
             sys.exit(f"stream ended: {e.code().name} {e.details()}")
     finally:
+        # A second SIGTERM (or Ctrl-C) must not cut the cleanup short.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if stream is not None:
             stream.cancel()
         done.set()

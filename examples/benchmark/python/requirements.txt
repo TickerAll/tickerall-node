@@ -1,3 +1,4 @@
 grpcio>=1.66
 grpcio-tools>=1.66
+grpcio-status>=1.66
 protobuf>=5.27

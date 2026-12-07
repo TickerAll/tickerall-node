@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -42,21 +43,38 @@ func env(name, fallback string) string {
 	return fallback
 }
 
+// whole reads a whole-number setting (at least lo, at most hi) and stops on anything else.
+func whole(name, fallback string, lo, hi uint64) uint64 {
+	v, err := strconv.ParseUint(env(name, fallback), 10, 64)
+	if err != nil || v < lo || v > hi {
+		log.Fatalf("%s must be a whole number from %d to %d", name, lo, hi)
+	}
+	return v
+}
+
 var (
-	apiURL        = strings.TrimRight(env("TICKERALL_API_URL", "https://api.tickerall.com"), "/")
-	apiKey        = env("TICKERALL_API_KEY", "")
-	nodeAddr      = env("NODE_GRPC_ADDR", "127.0.0.1:8081")
-	login, _      = strconv.ParseUint(env("MT5_LOGIN", ""), 10, 64)
-	password      = env("MT5_PASSWORD", "")
-	server        = env("MT5_SERVER", "")
-	host          = os.Getenv("MT5_HOST") // optional: pin one trade server; empty = node resolves MT5_SERVER
-	port, _       = strconv.ParseUint(env("MT5_PORT", "443"), 10, 32)
-	symbol        = env("SYMBOL", "EURUSD")
-	streamSecs, _ = strconv.ParseFloat(env("STREAM_SECONDS", "30"), 64)
-	printLimit    = parsePrintTicks(env("PRINT_TICKS", "3"))
-	grantTTL, _   = strconv.Atoi(env("GRANT_TTL_SECONDS", "300"))
-	accountRef    = fmt.Sprintf("%s/%d", strings.ToLower(server), login)
+	apiURL     = strings.TrimRight(env("TICKERALL_API_URL", "https://api.tickerall.com"), "/")
+	apiKey     = env("TICKERALL_API_KEY", "")
+	nodeAddr   = env("NODE_GRPC_ADDR", "127.0.0.1:8081")
+	login      = whole("MT5_LOGIN", "", 1, math.MaxUint64)
+	password   = env("MT5_PASSWORD", "")
+	server     = env("MT5_SERVER", "")
+	host       = os.Getenv("MT5_HOST") // optional: pin one trade server; empty = node resolves MT5_SERVER
+	port       = whole("MT5_PORT", "443", 1, 65535)
+	symbol     = env("SYMBOL", "EURUSD")
+	streamSecs = parseSeconds(env("STREAM_SECONDS", "30"))
+	printLimit = parsePrintTicks(env("PRINT_TICKS", "3"))
+	grantTTL   = max(60, min(int(whole("GRANT_TTL_SECONDS", "300", 0, math.MaxInt32)), 300)) // grants live 60 to 300 s
+	accountRef = fmt.Sprintf("%s/%d", strings.ToLower(server), login)
 )
+
+func parseSeconds(v string) float64 {
+	s, err := strconv.ParseFloat(v, 64)
+	if err != nil || s < 0 {
+		log.Fatalf("STREAM_SECONDS must be a number of seconds")
+	}
+	return s
+}
 
 // parsePrintTicks reads PRINT_TICKS: how many ticks to print, a number or "all" (-1).
 func parsePrintTicks(v string) int {

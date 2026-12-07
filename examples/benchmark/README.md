@@ -13,10 +13,11 @@ Two implementations with the same settings and output:
 
 **It is careful by default.** It requests a read-only grant unless you benchmark trades, reuses
 the session your node already holds for the account (no new login), opens at most one session
-otherwise and never retries a failed login, caps unary calls at 50 per second, and gives
-`GetCandles` only a few slow calls (see [Settings](#settings)). Trades run only with
-`BENCH=trade BENCH_TRADES=N`, only on an account the broker reports as `Demo`, and close
-everything they opened, also on Ctrl-C.
+otherwise and never retries a failed login, and caps unary calls at 50 per second (warm-up
+included). `GetCandles` gets only a few slow calls, and none on a reused session unless you ask
+(see [Settings](#settings)). Trades run only with `BENCH=trade BENCH_TRADES=N`, only on an
+account the broker reports as `Demo`, and close everything they opened, also on Ctrl-C; a
+second Ctrl-C does not cut that cleanup short.
 
 ## Run
 
@@ -39,7 +40,7 @@ python -m grpc_tools.protoc -I ../../../proto --python_out=. --grpc_python_out=.
   tickerall/node/v1/node.proto
 
 python bench.py                                      # unary + ticks (the default)
-BENCH=baseline python bench.py                       # transport only: no grant scope, no session
+BENCH=baseline python bench.py                       # transport only: opens no session
 BENCH=open,unary,ticks BENCH_OUT=run1.json python bench.py
 BENCH=trade BENCH_TRADES=5 python bench.py           # demo accounts only
 ```
@@ -68,7 +69,7 @@ The usual example settings apply (`TICKERALL_API_KEY`, `TICKERALL_API_URL`, `MT5
 | `BENCH_WARMUP` | `20` | Untimed calls before them |
 | `BENCH_CONCURRENCY` | `1` | Calls in flight at once (threads in Python, goroutines in Go) |
 | `BENCH_RATE` | `50` | At most this many calls per second, over all workers; `0` = no cap |
-| `BENCH_CANDLE_ITERATIONS` | `10` | Timed `GetCandles` calls (at most 40, one at a time, at most 2 per second). Each call reads history from the broker, and a session has a limited history allowance: once it is used up, `GetCandles` fails with `HISTORY_BUDGET_EXHAUSTED` until the session is reopened, and the benchmark stops that row |
+| `BENCH_CANDLE_ITERATIONS` | `10` | Timed `GetCandles` calls, after 1 warm-up call (at most 40, one at a time, at most 2 per second). See [Candles and the history allowance](#candles-and-the-history-allowance) |
 | `BENCH_SECONDS` | `30` | How long to stream ticks |
 | `SYMBOLS` | `SYMBOL` | Symbols to stream, comma-separated |
 | `BENCH_TRADES` | `0` | With `BENCH=trade`: open-and-close rounds (at most 20). `0` = no trades |
@@ -77,7 +78,22 @@ The usual example settings apply (`TICKERALL_API_KEY`, `TICKERALL_API_URL`, `MT5
 | `BENCH_OUT` | unset | Write the results to this file: JSON, or CSV when the name ends in `.csv` |
 
 `NODE_URL` (default `http://127.0.0.1:8080`) is the node's HTTP address. When it is `https://`,
-the CA in `NODE_GRPC_CA` is used for HTTP too.
+the CA in `NODE_GRPC_CA` is used for HTTP too. Every run, `BENCH=baseline` included, needs the
+API key and the `MT5_*` settings: the benchmark requests a grant for the account at the start.
+
+### Candles and the history allowance
+
+Each `GetCandles` call reads history from the broker, and a session has a limited history
+allowance. Once it is used up, `GetCandles` fails with `HISTORY_BUDGET_EXHAUSTED` until the
+session is reopened (live prices and trading are not affected), and the benchmark stops that
+row. So:
+
+- On a session the benchmark opened itself, it makes 1 warm-up and `BENCH_CANDLE_ITERATIONS`
+  timed calls per transport: Go makes 11 by default, Python 22 (gRPC and HTTP), and at most 41
+  and 82.
+- On a session it reused (one your app holds), it skips `GetCandles` and says so, because the
+  calls would spend your app's allowance. Set `BENCH_CANDLE_ITERATIONS` explicitly to run them
+  anyway.
 
 ## What the numbers mean
 
@@ -86,15 +102,15 @@ Every table has the same columns: `n` samples, `err` failed calls, then `min`, `
 second. Latency is measured with a monotonic clock around the call alone, including the
 client's own encoding and decoding, and shown to 0.01 ms (the JSON/CSV files keep 0.001 ms).
 Percentiles interpolate between the nearest samples, so with 200 samples the p99 sits between
-the two slowest.
+the third and second slowest.
 
 | Measurement | What is timed |
 |---|---|
 | `baseline` | `Health.Check` (gRPC) and `GET /healthz` (HTTP): no grant check, no broker. This is the cost of the transport and your client. Subtract it from a unary call to see the node's own work. Shown at the top of the unary table, or alone with `BENCH=baseline`. |
-| `unary` | `GetAccount`, `ListPositions`, `GetTicks` (after `Subscribe` of `SYMBOL`), `ListSymbols`, `ListHistoryDeals`: the node answers these from the state it keeps for the session, so they are local work. `GetCandles` (M1, the last 30 minutes) asks the broker for history, so it includes the round trip to the broker. Python runs each call over gRPC and over HTTP (`GET /v1/sessions/{id}/...`). |
+| `unary` | `GetAccount`, `ListPositions`, `GetTicks` (after `Subscribe` of `SYMBOL`), `ListSymbols`, `ListHistoryDeals`: the node answers these from the state it keeps for the session, so they are local work. `GetCandles` (M1, the last 30 minutes) asks the broker for history, so it includes the round trip to the broker. Python runs each call over gRPC and over HTTP (`GET /v1/sessions/{id}/...`); for `GetAccount` that is `GET /v1/sessions/{id}`, which returns the whole session info, account included, so it carries a little more. |
 | `ticks` | `StreamTicks` on `SYMBOLS` for `BENCH_SECONDS`. **delivery** = this machine's clock when the tick arrives minus the tick's `node_time_ms` (when the node saw the quote change): how long the node and the stream took to hand you a tick. **inter-arrival** = time between consecutive ticks; `per s` = ticks per second. The first tick of each symbol is the current quote, possibly old, so it is left out of delivery. The grant is renewed in place, so long runs work. |
 | `open` | One `CreateSession`, from the call until the reply that says the session is warm (connected, logged in, account and history loaded). Timed once per run, only when the node did not already hold a session for the account; otherwise it says `session reused, not measured`. A failed login stops the benchmark; it is never retried, because brokers count failed logins. |
-| `trade` | `BENCH_TRADES` rounds of: check `account_type == "Demo"`, `OpenMarket` (buy `BENCH_VOLUME` of `SYMBOL`), check Demo again, `ClosePosition`; one round per second at most. Each is timed from the call to the reply, which comes after the broker executed the order. The table lists the retcodes (10009 = done). Positions that were open before are never touched; Ctrl-C or SIGTERM closes what this run opened. |
+| `trade` | `BENCH_TRADES` rounds of: check `account_type == "Demo"`, `OpenMarket` (buy `BENCH_VOLUME` of `SYMBOL`), check Demo again, `ClosePosition`; one round per second at most. Each is timed from the call to the reply, which comes after the broker executed the order. The table lists the retcodes (10009 = done). Positions that were open before are never touched; Ctrl-C or SIGTERM ends the current round and closes what this run opened. If an `OpenMarket` reply is lost (a timeout), the cleanup looks for the position it made: one that was not there before, with the same symbol, side and volume and no SL/TP. An identical position opened by another app in those few seconds could be taken for it. |
 
 **Delivery needs one clock.** The delivery number compares two clocks: the node's and this
 machine's. It is valid when both run on the same machine, or when both machines keep time with
@@ -132,10 +148,10 @@ the clocks disagree and the delivery numbers are not valid.
 
 ## Output files
 
-`BENCH_OUT=run.json` writes `timestamp`, `environment` (client and version, `node_version` and
-features from the health check, the gRPC and HTTP addresses, TLS on or off for each,
-concurrency, iterations, warm-up, rate cap, symbols, server name, the measurements run, host
-name) and `results`, one object per table row with the fields above (`null` where nothing was
+`BENCH_OUT=run.json` writes `timestamp` (UTC), `environment` (client and version, operating
+system, CPU architecture and count, `node_version` and features from the health check, the gRPC
+and HTTP addresses, TLS on or off for each, concurrency, iterations, warm-up, rate cap, symbols,
+server name, the measurements run) and `results`, one object per table row with the fields above (`null` where nothing was
 measured). `BENCH_OUT=run.csv` writes one row per result with the main environment fields in
 each row. Neither file holds the login, password, API key or grant.
 
@@ -175,12 +191,12 @@ GetCandles                           grpc           10    0    32.82    40.32   
 GET /v1/sessions/{id}/candles        http           10    0    32.78    38.45    42.10    51.21    52.22    39.72      2.2
 (milliseconds; per s = completed calls or ticks per second)
 
-Streaming BTCUSDm, ETHUSDm for 30 s ...
+Streaming BTCUSD, ETHUSD for 30 s ...
 
 ticks (StreamTicks)
 call                               transport       n  err      min      p50      p90      p99      max     mean    per s
 delivery (receive - node_time_ms)  grpc          167    0     0.63     1.26     1.69     2.69     3.47     1.28        -
-  BTCUSDm 128, ETHUSDm 41; ended: time up
+  BTCUSD 128, ETHUSD 41; ended: time up
 inter-arrival                      grpc          168    0     0.11    49.14   571.19  1020.59  1131.66   176.02      5.6
 (milliseconds; per s = completed calls or ticks per second)
 same clock assumed: valid only on the node's machine or with NTP on both; node_time_ms is whole ms, so values within 1 ms are rounding
@@ -204,12 +220,12 @@ GetCandles        grpc           10    0    34.26    41.42    51.05    54.53    
 ticks (StreamTicks)
 call                               transport       n  err      min      p50      p90      p99      max     mean    per s
 delivery (receive - node_time_ms)  grpc          156    0     0.45     1.00     1.46     4.14     5.46     1.11        -
-  BTCUSDm 128, ETHUSDm 30; ended: time up
+  BTCUSD 128, ETHUSD 30; ended: time up
 inter-arrival                      grpc          157    0     0.00    50.24   614.71  1015.52  1088.36   190.90      5.3
 
-Trading 1 x 0.01 BTCUSDm (demo only) ...
+Trading 1 x 0.01 BTCUSD (demo only) ...
   account_type "Demo" (checked again before every open and close)
-  trade 1: ticket 5585494027 open 204.21 ms (retcode 10009), close 169.05 ms (retcode 10009)
+  trade 1: ticket 123456789 open 204.21 ms (retcode 10009), close 169.05 ms (retcode 10009)
 
 trade (round trip to the broker)
 call           transport       n  err      min      p50      p90      p99      max     mean    per s

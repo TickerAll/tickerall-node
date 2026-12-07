@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -29,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -49,39 +51,53 @@ func env(name, fallback string) string {
 	return fallback
 }
 
-func num(name, fallback string) float64 {
+// num reads a numeric setting and refuses one that is not a number or is below lo.
+func num(name, fallback string, lo float64) float64 {
 	v, err := strconv.ParseFloat(env(name, fallback), 64)
 	if err != nil {
 		log.Fatalf("%s must be a number", name)
 	}
+	if v < lo {
+		log.Fatalf("%s must be at least %g", name, lo)
+	}
 	return v
 }
 
+// whole reads a whole-number setting (at least lo), capped at hi.
+func whole(name, fallback string, lo, hi uint64) uint64 {
+	v, err := strconv.ParseUint(env(name, fallback), 10, 64)
+	if err != nil || v < lo {
+		log.Fatalf("%s must be a whole number, at least %d", name, lo)
+	}
+	return min(v, hi)
+}
+
 var (
-	apiURL      = strings.TrimRight(env("TICKERALL_API_URL", "https://api.tickerall.com"), "/")
-	apiKey      = env("TICKERALL_API_KEY", "")
-	nodeAddr    = env("NODE_GRPC_ADDR", "127.0.0.1:8081")
-	nodeURL     = strings.TrimRight(env("NODE_URL", "http://127.0.0.1:8080"), "/")
-	nodeCA      = os.Getenv("NODE_GRPC_CA")
-	login, _    = strconv.ParseUint(env("MT5_LOGIN", ""), 10, 64)
-	password    = env("MT5_PASSWORD", "")
-	server      = env("MT5_SERVER", "")
-	host        = os.Getenv("MT5_HOST") // optional: pin one trade server
-	port, _     = strconv.ParseUint(env("MT5_PORT", "443"), 10, 32)
-	symbol      = env("SYMBOL", "EURUSD")
-	symbols     = splitList(env("SYMBOLS", symbol))
-	grantTTL, _ = strconv.Atoi(env("GRANT_TTL_SECONDS", "300"))
-	accountRef  = fmt.Sprintf("%s/%d", strings.ToLower(server), login)
+	apiURL     = strings.TrimRight(env("TICKERALL_API_URL", "https://api.tickerall.com"), "/")
+	apiKey     = env("TICKERALL_API_KEY", "")
+	nodeAddr   = env("NODE_GRPC_ADDR", "127.0.0.1:8081")
+	nodeURL    = strings.TrimRight(env("NODE_URL", "http://127.0.0.1:8080"), "/")
+	nodeCA     = os.Getenv("NODE_GRPC_CA")
+	login      = whole("MT5_LOGIN", "", 1, math.MaxUint64)
+	password   = env("MT5_PASSWORD", "")
+	server     = env("MT5_SERVER", "")
+	host       = os.Getenv("MT5_HOST") // optional: pin one trade server
+	port       = whole("MT5_PORT", "443", 1, 65535)
+	symbol     = env("SYMBOL", "EURUSD")
+	symbols    = splitList(env("SYMBOLS", symbol))
+	grantTTL   = max(60, int(whole("GRANT_TTL_SECONDS", "300", 0, 300))) // grants live 60 to 300 s
+	accountRef = fmt.Sprintf("%s/%d", strings.ToLower(server), login)
 
 	bench            = splitList(env("BENCH", "unary,ticks"))
-	iterations       = int(num("BENCH_ITERATIONS", "200"))
-	warmup           = int(num("BENCH_WARMUP", "20"))
-	concurrency      = max(1, int(num("BENCH_CONCURRENCY", "1")))
-	rate             = num("BENCH_RATE", "50") // calls per second over all workers; 0 = no cap
-	seconds          = num("BENCH_SECONDS", "30")
-	candleIterations = min(int(num("BENCH_CANDLE_ITERATIONS", "10")), 40)
-	trades           = min(int(num("BENCH_TRADES", "0")), 20) // 0 = no trades
-	volume           = num("BENCH_VOLUME", "0.01")
+	iterations       = int(whole("BENCH_ITERATIONS", "200", 0, math.MaxInt32))
+	warmup           = int(whole("BENCH_WARMUP", "20", 0, math.MaxInt32))
+	concurrency      = int(whole("BENCH_CONCURRENCY", "1", 1, 10000))
+	rate             = num("BENCH_RATE", "50", 0) // calls per second over all workers; 0 = no cap
+	seconds          = num("BENCH_SECONDS", "30", 0)
+	candlesSet       = os.Getenv("BENCH_CANDLE_ITERATIONS") != "" // also run them on a reused session
+	candleIterations = int(whole("BENCH_CANDLE_ITERATIONS", "10", 0, 40))
+	trades           = int(whole("BENCH_TRADES", "0", 0, 20)) // 0 = no trades
+	volume           = num("BENCH_VOLUME", "0.01", 0)
 	keepSession      = os.Getenv("BENCH_KEEP_SESSION") == "1"
 	outPath          = os.Getenv("BENCH_OUT")
 	trading          = has("trade") && trades > 0
@@ -114,7 +130,32 @@ func has(m string) bool { return slices.Contains(bench, m) }
 
 func describe(err error) string {
 	s := status.Convert(err)
+	if code := errorCode(err, nil); code != "" {
+		return fmt.Sprintf("%s %s", s.Code(), code)
+	}
 	return fmt.Sprintf("%s %s", s.Code(), s.Message())
+}
+
+// errorCode is the API error code of a failed call: the x-tickerall-error-code header (in the
+// trailer, when given), else the google.rpc.ErrorInfo reason in the status details, else "".
+func errorCode(err error, trailer metadata.MD) string {
+	if v := trailer.Get("x-tickerall-error-code"); len(v) > 0 {
+		return v[0]
+	}
+	for _, d := range status.Convert(err).Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok {
+			return info.Reason
+		}
+	}
+	return ""
+}
+
+// short is the start of a stream id, for log lines.
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
 }
 
 // ---- node grants and connection ---------------------------------------------------------
@@ -218,11 +259,11 @@ func (g *grant) keepRenewing(renewConn *grpc.ClientConn, stop <-chan struct{}) {
 			r, err := renew.RenewStreamGrant(ctx, &pb.RenewStreamGrantRequest{StreamId: id})
 			cancel()
 			if err != nil {
-				fmt.Printf("  renew stream %s... failed: %s\n", id[:8], describe(err))
+				fmt.Printf("  renew stream %s... failed: %s\n", short(id), describe(err))
 				ok = false
 				continue
 			}
-			fmt.Printf("  renewed stream %s..., valid until %d\n", id[:8], r.GetValidUntilUnix())
+			fmt.Printf("  renewed stream %s..., valid until %d\n", short(id), r.GetValidUntilUnix())
 		}
 		if ok {
 			failures = 0
@@ -304,7 +345,7 @@ func baselineRows(c clients, web *http.Client) []row {
 	}
 }
 
-func unaryRows(c clients, g *grant, sessionID string) []row {
+func unaryRows(c clients, g *grant, sessionID string, owned bool) []row {
 	ref := &pb.SessionRef{SessionId: sessionID}
 	ctx, cancel := g.call(10)
 	sub, err := c.quotes.Subscribe(ctx, &pb.SubscribeRequest{SessionId: sessionID, Symbol: symbol})
@@ -336,10 +377,10 @@ func unaryRows(c clients, g *grant, sessionID string) []row {
 		})},
 		{"ListHistoryDeals", wrap(10, func(ctx context.Context) error { _, err := c.history.ListHistoryDeals(ctx, ref); return err })},
 		{"GetCandles", wrap(30, func(ctx context.Context) error {
-			var hdr metadata.MD
+			var trailer metadata.MD
 			_, err := c.candles.GetCandles(ctx, &pb.GetCandlesRequest{SessionId: sessionID, Symbol: symbol, Timeframe: &tf, Hours: &hours},
-				grpc.Trailer(&hdr))
-			if err != nil && slices.Contains(hdr.Get("x-tickerall-error-code"), "HISTORY_BUDGET_EXHAUSTED") {
+				grpc.Trailer(&trailer))
+			if err != nil && errorCode(err, trailer) == "HISTORY_BUDGET_EXHAUSTED" {
 				return errExhausted{"HISTORY_BUDGET_EXHAUSTED"}
 			}
 			return err
@@ -348,6 +389,12 @@ func unaryRows(c clients, g *grant, sessionID string) []row {
 	var rows []row
 	for _, call := range calls {
 		if call.name == "GetCandles" {
+			if !owned && !candlesSet {
+				// A reused session is your app's: candles would spend its history allowance.
+				rows = append(rows, summarize("unary", call.name, "grpc", nil, 0, nil,
+					"skipped on a reused session (it would spend the session's history allowance); set BENCH_CANDLE_ITERATIONS to run it"))
+				continue
+			}
 			cr := candleRate
 			if rate > 0 {
 				cr = min(rate, candleRate)
@@ -402,6 +449,9 @@ func tickRows(c clients, g *grant, sessionID string) ([]row, string) {
 		last = now
 	}
 	elapsed := time.Since(started).Seconds()
+	if runCtx.Err() != nil {
+		ended = "stopped"
+	}
 	total, counts := 0, []string{}
 	for _, s := range order {
 		total += perSymbol[s]
@@ -413,7 +463,7 @@ func tickRows(c clients, g *grant, sessionID string) ([]row, string) {
 	rows := []row{
 		summarize("ticks", "delivery (receive - node_time_ms)", "grpc", delivery, 0, nil,
 			strings.Join(counts, ", ")+"; ended: "+ended),
-		summarize("ticks", "inter-arrival", "grpc", gaps, 0, ptr(float64(total)/elapsed), ""),
+		summarize("ticks", "inter-arrival", "grpc", gaps, 0, perSecond(float64(total)/elapsed), ""),
 	}
 	clock := "same clock assumed: valid only on the node's machine or with NTP on both; " +
 		"node_time_ms is whole ms, so values within 1 ms are rounding"
@@ -505,8 +555,9 @@ func (t *trader) tickets() (map[uint64]bool, error) {
 	return out, nil
 }
 
-// findOpened: the position an unconfirmed order opened (new since before, same symbol, side
-// and volume; the newest if several), or 0 after 5 s: not filled.
+// findOpened: the position an order with a lost reply opened (new since before, same symbol,
+// side and volume, no SL/TP; the newest if several), or 0 after 5 s: not filled. Another app
+// opening the same position in those seconds could be mistaken for it.
 func (t *trader) findOpened(before map[uint64]bool) uint64 {
 	for i := 0; i < 10; i++ {
 		ctx, cancel := t.g.call(10)
@@ -516,6 +567,7 @@ func (t *trader) findOpened(before map[uint64]bool) uint64 {
 			var best *pb.Position
 			for _, p := range ps.Positions {
 				if !before[p.Ticket] && p.Symbol == symbol && p.Side == "Buy" && p.Volume > volume-1e-9 && p.Volume < volume+1e-9 &&
+					p.Sl == 0 && p.Tp == 0 && // the benchmark sets no SL/TP
 					(best == nil || p.OpenTimeMs > best.OpenTimeMs || (p.OpenTimeMs == best.OpenTimeMs && p.Ticket > best.Ticket)) {
 					best = p
 				}
@@ -542,6 +594,7 @@ func (t *trader) closed(ticket uint64) {
 func (t *trader) run() []row {
 	var opens, closes []float64
 	openCodes, closeCodes := map[uint32]int{}, map[uint32]int{}
+	openRefused, closeRefused := 0, 0 // failed or refused calls
 	if err := t.requireDemo(); err != nil {
 		fmt.Println(err)
 		return nil
@@ -564,6 +617,7 @@ func (t *trader) run() []row {
 		openMs := float64(time.Since(t0).Nanoseconds()) / 1e6
 		cancel()
 		if err != nil { // the order may still have filled: look for it
+			openRefused++
 			fmt.Printf("  trade %d: OpenMarket %s\n", i, describe(err))
 			if found := t.findOpened(before); found != 0 {
 				t.opened(found)
@@ -572,6 +626,7 @@ func (t *trader) run() []row {
 		}
 		openCodes[o.GetRetcode()]++
 		if !o.Ok || !o.Accepted {
+			openRefused++
 			fmt.Printf("  trade %d: OpenMarket refused: retcode=%d %q\n", i, o.GetRetcode(), o.Detail)
 			break
 		}
@@ -596,6 +651,7 @@ func (t *trader) run() []row {
 		closeMs := float64(time.Since(t0).Nanoseconds()) / 1e6
 		cancel()
 		if err != nil {
+			closeRefused++
 			fmt.Printf("  trade %d: ClosePosition %s\n", i, describe(err))
 			break
 		}
@@ -603,16 +659,20 @@ func (t *trader) run() []row {
 		fmt.Printf("  trade %d: ticket %d open %.2f ms (retcode %d), close %.2f ms (retcode %d)\n",
 			i, ticket, openMs, o.GetRetcode(), closeMs, cl.GetRetcode())
 		if !cl.Ok || !cl.Accepted {
+			closeRefused++
 			fmt.Printf("  trade %d: ClosePosition refused: %q\n", i, cl.Detail)
 			break
 		}
 		t.closed(ticket)
 		closes = append(closes, closeMs)
-		time.Sleep(time.Second) // one round per second at most
+		select { // one round per second at most
+		case <-runCtx.Done():
+		case <-time.After(time.Second):
+		}
 	}
 	return []row{
-		summarize("trade", "OpenMarket", "grpc", opens, trades-len(opens), nil, tally(openCodes)),
-		summarize("trade", "ClosePosition", "grpc", closes, trades-len(closes), nil, tally(closeCodes)),
+		summarize("trade", "OpenMarket", "grpc", opens, openRefused, nil, tally(openCodes)),
+		summarize("trade", "ClosePosition", "grpc", closes, closeRefused, nil, tally(closeCodes)),
 	}
 }
 
@@ -716,11 +776,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("Health: %s (is the node running at %s?)", describe(err), nodeAddr)
 	}
-	hostname, _ := os.Hostname()
+	features := h.Features
+	if features == nil {
+		features = []string{}
+	}
 	environment := map[string]any{
 		"client":            "go " + strings.TrimPrefix(runtime.Version(), "go") + ", grpc-go " + grpc.Version,
+		"os":                runtime.GOOS,
+		"arch":              runtime.GOARCH,
+		"cpus":              runtime.NumCPU(),
 		"node_version":      h.NodeVersion,
-		"node_features":     h.Features,
+		"node_features":     features,
 		"grpc_addr":         nodeAddr,
 		"grpc_tls":          nodeCA != "",
 		"http_url":          nodeURL,
@@ -734,7 +800,6 @@ func main() {
 		"symbols":           symbols,
 		"server":            server,
 		"bench":             bench,
-		"host":              hostname,
 	}
 	capText := "no rate cap"
 	if rate > 0 {
@@ -804,10 +869,14 @@ func main() {
 		printTable("baseline", baseline())
 	}
 	if has("unary") && runCtx.Err() == nil {
-		u := unaryRows(c, g, sessionID)
+		u := unaryRows(c, g, sessionID, owned)
 		rows = append(rows, u...)
-		printTable(fmt.Sprintf("unary (GetCandles: %d calls of %s x %g h, at most %g/s)", candleIterations, candleTimeframe,
-			candleHours, candleRate), append(baseline(), u...))
+		title := fmt.Sprintf("unary (GetCandles: %d calls of %s x %g h, at most %g/s)", candleIterations, candleTimeframe,
+			candleHours, candleRate)
+		if !owned && !candlesSet {
+			title = "unary"
+		}
+		printTable(title, append(baseline(), u...))
 	}
 	if has("ticks") && runCtx.Err() == nil {
 		fmt.Printf("\nStreaming %s for %g s ...\n", strings.Join(symbols, ", "), seconds)

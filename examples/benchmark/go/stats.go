@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,12 @@ func percentile(sorted []float64, p float64) float64 {
 // ptr rounds to 3 decimals (microsecond resolution for ms values).
 func ptr(v float64) *float64 {
 	r := math.Round(v*1000) / 1000
+	return &r
+}
+
+// perSecond rounds a rate to 2 decimals.
+func perSecond(v float64) *float64 {
+	r := math.Round(v*100) / 100
 	return &r
 }
 
@@ -102,7 +109,9 @@ func measure(measurement, call, transport string, fn func() error, iterations, w
 	if runCtx.Err() != nil {
 		return summarize(measurement, call, transport, nil, 0, nil, "not run: stopped")
 	}
+	p := newPacer(rate)
 	for i := 0; i < warmup && runCtx.Err() == nil; i++ {
+		p.wait()
 		if err := fn(); err != nil {
 			if ex, ok := err.(errExhausted); ok {
 				return summarize(measurement, call, transport, nil, 1, nil, "stopped: "+ex.msg)
@@ -119,7 +128,6 @@ func measure(measurement, call, transport string, fn func() error, iterations, w
 		stopped  bool
 		wg       sync.WaitGroup
 	)
-	p := newPacer(rate)
 	take := func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -163,7 +171,7 @@ func measure(measurement, call, transport string, fn func() error, iterations, w
 	}
 	var perS *float64
 	if elapsed > 0 {
-		perS = ptr(float64(len(samples)) / elapsed)
+		perS = perSecond(float64(len(samples)) / elapsed)
 	}
 	return summarize(measurement, call, transport, samples, errors, perS, note)
 }
@@ -214,7 +222,7 @@ func writeOut(path string, environment map[string]any, rows []row, extra map[str
 			if v == nil {
 				return ""
 			}
-			return fmt.Sprint(*v)
+			return strconv.FormatFloat(*v, 'f', -1, 64)
 		}
 		for _, r := range rows {
 			line := []string{stamp, r.Measurement, r.Call, r.Transport, fmt.Sprint(r.N), fmt.Sprint(r.Errors),
