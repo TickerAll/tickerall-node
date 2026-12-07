@@ -26,7 +26,7 @@ demo_trade.py output looks like:
 
 ```
 Opened session for 12345678 (warm=True)
-BTCUSDm bid=... ask=...
+BTCUSD bid=... ask=...
   account_type='Demo'
 OpenMarket: ok=True accepted=True ticket=... retcode=10009 detail='accepted'
   account_type='Demo'

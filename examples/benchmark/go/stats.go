@@ -84,9 +84,11 @@ func newPacer(rate float64) *pacer {
 	return p
 }
 
-func (p *pacer) wait() {
+// wait waits for the next slot. It returns false if Ctrl-C or SIGTERM came first: the wait
+// ends at once, however low the rate.
+func (p *pacer) wait() bool {
 	if p.interval == 0 {
-		return
+		return runCtx.Err() == nil
 	}
 	p.mu.Lock()
 	slot := p.next
@@ -95,7 +97,14 @@ func (p *pacer) wait() {
 	}
 	p.next = slot.Add(p.interval)
 	p.mu.Unlock()
-	time.Sleep(time.Until(slot))
+	t := time.NewTimer(time.Until(slot))
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-runCtx.Done():
+		return false
+	}
 }
 
 // errExhausted stops a measurement: the session's history allowance is used up.
@@ -110,8 +119,7 @@ func measure(measurement, call, transport string, fn func() error, iterations, w
 		return summarize(measurement, call, transport, nil, 0, nil, "not run: stopped")
 	}
 	p := newPacer(rate)
-	for i := 0; i < warmup && runCtx.Err() == nil; i++ {
-		p.wait()
+	for i := 0; i < warmup && p.wait(); i++ {
 		if err := fn(); err != nil {
 			if ex, ok := err.(errExhausted); ok {
 				return summarize(measurement, call, transport, nil, 1, nil, "stopped: "+ex.msg)
@@ -143,7 +151,9 @@ func measure(measurement, call, transport string, fn func() error, iterations, w
 		go func() {
 			defer wg.Done()
 			for take() {
-				p.wait()
+				if !p.wait() {
+					return
+				}
 				t0 := time.Now()
 				err := fn()
 				ms := float64(time.Since(t0).Nanoseconds()) / 1e6

@@ -6,8 +6,14 @@ places orders. The signal is a placeholder moving-average cross (marked `REPLACE
 
 **Read-only by default.** Without `DEMO_TRADE=1` it requests a read-only grant and only logs
 what it would do. With `DEMO_TRADE=1` it trades, but only on an account the broker reports as
-`Demo`, checked right before every order. On Ctrl-C (or SIGTERM) it closes the positions it
-opened.
+`Demo`, checked right before every order.
+
+**Stopping.** On Ctrl-C or SIGTERM (`docker stop`, systemd) the call in flight finishes, so an
+order that was already going out is recorded; no new order goes out; then the bot closes the
+positions it opened and its session. A second signal does not cut that cleanup short. If an
+order's reply is lost or carries no ticket, the bot finds the position by comparing the
+account's positions before and after the order: one new ticket with the same symbol, side and
+volume and no SL/TP.
 
 Needs Python 3.9 or newer and a running TickerAll Node.
 
@@ -42,9 +48,9 @@ positions it did not open), then opens one in the signal's direction if the caps
 ```
 21:22:02 session open: account_type='Demo' balance=...
 21:22:02 watching ticks (Ctrl-C to stop)
-21:22:20 signal: sell BTCUSDm (bid=... ask=...)
-21:22:20   WOULD open sell 0.01 BTCUSDm (read-only; DEMO_TRADE=1 to act on a demo account)
-21:22:23 signal: buy BTCUSDm (bid=... ask=...)
+21:22:20 signal: sell BTCUSD (bid=... ask=...)
+21:22:20   WOULD open sell 0.01 BTCUSD (read-only; DEMO_TRADE=1 to act on a demo account)
+21:22:23 signal: buy BTCUSD (bid=... ask=...)
 21:22:23   skip buy: cooldown, 27s left
 ```
 

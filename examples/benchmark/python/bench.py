@@ -89,9 +89,15 @@ STOP = threading.Event()
 
 
 def on_signal(signum, frame):
-    if not STOP.is_set():
-        print("\nstopping", flush=True)
+    # Set the flag first, and write with os.write: print() here could interrupt a print() in
+    # progress and fail with "reentrant call".
+    first = not STOP.is_set()
     STOP.set()
+    if first:
+        try:
+            os.write(sys.stdout.fileno(), b"\nstopping\n")
+        except OSError:
+            pass
 
 
 def opt(msg, field):
@@ -286,14 +292,15 @@ class Pacer:
         self.lock = threading.Lock()
 
     def wait(self):
-        if not self.interval:
-            return
-        with self.lock:
-            slot = max(self.next, time.perf_counter())
-            self.next = slot + self.interval
-        delay = slot - time.perf_counter()
-        if delay > 0:
-            time.sleep(delay)
+        """Wait for the next slot; False if Ctrl-C or SIGTERM came first (the wait ends at once)."""
+        if self.interval:
+            with self.lock:
+                slot = max(self.next, time.perf_counter())
+                self.next = slot + self.interval
+            delay = slot - time.perf_counter()
+            if delay > 0:
+                STOP.wait(delay)
+        return not STOP.is_set()
 
 
 def measure(measurement, call, transport, fn, iterations, warmup, concurrency, rate):
@@ -303,9 +310,8 @@ def measure(measurement, call, transport, fn, iterations, warmup, concurrency, r
         return summarize(measurement, call, transport, [], 0, None, "not run: stopped")
     pacer = Pacer(rate)
     for _ in range(warmup):
-        if STOP.is_set():
+        if not pacer.wait():
             break
-        pacer.wait()
         try:
             fn()
         except Exhausted as e:
@@ -323,7 +329,8 @@ def measure(measurement, call, transport, fn, iterations, warmup, concurrency, r
             with lock:
                 if next(counter, None) is None:
                     return
-            pacer.wait()
+            if not pacer.wait():
+                return
             t0 = time.perf_counter_ns()
             try:
                 fn()

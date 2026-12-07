@@ -51,6 +51,10 @@ MAX_OPEN_POSITIONS = int(env("MAX_OPEN_POSITIONS", "1"))  # on the whole account
 COOLDOWN_SECONDS = float(env("COOLDOWN_SECONDS", "300"))  # per symbol, between orders
 LIVE = os.environ.get("DEMO_TRADE") == "1"
 
+# Set by Ctrl-C or SIGTERM. The call in flight finishes (so an order's ticket is recorded), no
+# new order goes out, then the bot closes what it opened and exits.
+STOP = threading.Event()
+
 
 def opt(msg, field):
     """An optional proto field, or None when the node has not received it (0 is a real 0)."""
@@ -59,6 +63,17 @@ def opt(msg, field):
 
 def log(msg):
     print(f"{datetime.now(timezone.utc):%H:%M:%S} {msg}", flush=True)
+
+
+def on_signal(signum, frame):
+    # Only set the flag (and write with os.write: a print() here could interrupt one in progress).
+    first = not STOP.is_set()
+    STOP.set()
+    if first:
+        try:
+            os.write(sys.stdout.fileno(), f"{datetime.now(timezone.utc):%H:%M:%S} stopping\n".encode())
+        except OSError:
+            pass
 
 
 # ---- signal: REPLACE THIS ----------------------------------------------------------------
@@ -172,6 +187,7 @@ class Bot:
         self.ref = pb.SessionRef(session_id=session_id)
         self.signal, self.risk = Signal(), Risk()
         self.mine = {}  # ticket -> side ("Buy"/"Sell") of positions this bot opened and has not closed
+        self.unconfirmed = None  # (positions listed before, side) of an order sent without a ticket back
 
     def is_demo(self):
         account_type = self.accounts.GetAccount(self.ref, metadata=self.grant.metadata(), timeout=10).account_type
@@ -180,7 +196,7 @@ class Bot:
         return account_type == "Demo"
 
     def on_tick(self, tick):
-        if not (tick.HasField("bid") and tick.HasField("ask")):
+        if STOP.is_set() or not (tick.HasField("bid") and tick.HasField("ask")):
             return
         side = self.signal.on_tick(tick.bid, tick.ask)
         if side:
@@ -205,15 +221,46 @@ class Bot:
         if not LIVE:
             log(f"  WOULD open {side} {LOTS} {SYMBOL} (read-only; DEMO_TRADE=1 to act on a demo account)")
             return
-        if not self.is_demo():
+        if not self.is_demo() or STOP.is_set():
             return
+        held = "Buy" if side == "buy" else "Sell"
+        # If the reply never comes (timeout) or carries no ticket, this snapshot finds the position.
+        self.unconfirmed = (self.position_tickets(), held)
         r = self.trades.OpenMarket(
             pb.OpenMarketRequest(session_id=self.session_id, symbol=SYMBOL, buy=side == "buy", volume=LOTS),
-            metadata=self.grant.metadata(), timeout=30)
+            metadata=self.grant.metadata(), timeout=30)  # an error leaves it unconfirmed for the cleanup
         log(f"  OpenMarket {side} {LOTS}: accepted={r.accepted} ticket={opt(r, 'position_ticket')} "
             f"retcode={opt(r, 'retcode')} detail={r.detail!r}")
         if r.accepted and r.HasField("position_ticket"):
-            self.mine[r.position_ticket] = "Buy" if side == "buy" else "Sell"
+            self.mine[r.position_ticket] = held
+            self.unconfirmed = None
+        elif r.accepted:
+            self.find_unconfirmed()
+        else:
+            self.unconfirmed = None  # refused: nothing was opened
+
+    def position_tickets(self):
+        return {p.ticket for p in self.accounts.ListPositions(self.ref, metadata=self.grant.metadata(), timeout=10).positions}
+
+    def find_unconfirmed(self):
+        """Record the position of an order whose reply had no ticket. Only a position that was
+        not listed before the order counts, with the same symbol, side and volume and no SL/TP
+        (the bot sets none); at most one, the newest. None after 5 s means it was not filled.
+        An identical position another app opened in those seconds could be taken for it."""
+        before, held = self.unconfirmed
+        for _ in range(10):
+            new = [p for p in self.accounts.ListPositions(self.ref, metadata=self.grant.metadata(), timeout=10).positions
+                   if p.ticket not in before and p.symbol == SYMBOL and p.side == held
+                   and abs(p.volume - LOTS) < 1e-9 and p.sl == 0 and p.tp == 0]
+            if new:
+                ticket = max(new, key=lambda p: (p.open_time_ms, p.ticket)).ticket
+                self.mine[ticket] = held
+                log(f"  unconfirmed order: found position {ticket}")
+                break
+            time.sleep(0.5)
+        else:
+            log("  unconfirmed order: no new position, nothing was filled")
+        self.unconfirmed = None
 
     def close(self, ticket, what):
         if not self.is_demo():
@@ -225,7 +272,10 @@ class Bot:
             del self.mine[ticket]
 
     def close_mine(self):
-        """On exit: close what this bot opened (demo only)."""
+        """On exit: close what this bot opened (demo only), including the position of an order
+        whose reply was lost."""
+        if self.unconfirmed is not None:
+            self.find_unconfirmed()
         for ticket in list(self.mine):
             self.close(ticket, "opened by this bot")
 
@@ -250,16 +300,17 @@ def main():
     try:
         account = bot.accounts.GetAccount(bot.ref, metadata=grant.metadata(), timeout=10)
         log(f"session open: account_type={account.account_type!r} balance={opt(account, 'balance')}")
-        stream = rpc.QuoteServiceStub(channel).StreamTicks(
-            pb.StreamTicksRequest(session_id=session_id, symbols=[SYMBOL]), metadata=grant.metadata())
-        grant.stream_id = dict(stream.initial_metadata()).get("x-tickerall-stream-id")
-        log("watching ticks (Ctrl-C to stop)")
-        for tick in stream:
-            bot.on_tick(tick)
-    except KeyboardInterrupt:
-        log("stopping")
+        if not STOP.is_set():
+            stream = rpc.QuoteServiceStub(channel).StreamTicks(
+                pb.StreamTicksRequest(session_id=session_id, symbols=[SYMBOL]), metadata=grant.metadata())
+            grant.stream_id = dict(stream.initial_metadata()).get("x-tickerall-stream-id")
+            # On a signal, end the stream: the loop below then stops after the tick in hand.
+            threading.Thread(target=lambda s=stream: STOP.wait() and s.cancel(), daemon=True).start()
+            log("watching ticks (Ctrl-C to stop)")
+            for tick in stream:
+                bot.on_tick(tick)
     except grpc.RpcError as e:
-        if e.code() != grpc.StatusCode.CANCELLED:
+        if not (e.code() == grpc.StatusCode.CANCELLED and STOP.is_set()):
             log(f"stopped: {e.code().name} {e.details()}")
     finally:
         # A second Ctrl-C (or SIGTERM) must not cut the cleanup short.
@@ -270,16 +321,14 @@ def main():
         try:
             bot.close_mine()
         except grpc.RpcError as e:
-            log(f"could not close {sorted(bot.mine)}: {e.code().name} {e.details()}")
+            log(f"could not close {sorted(bot.mine)}"
+                f"{' or find the unconfirmed order' if bot.unconfirmed else ''}: {e.code().name} {e.details()}")
         done.set()
         sessions.CloseSession(bot.ref, metadata=grant.metadata(), timeout=10)
         log("session closed")
 
 
-def on_sigterm(signum, frame):
-    raise KeyboardInterrupt  # docker stop / systemd: close positions and the session cleanly
-
-
 if __name__ == "__main__":
-    signal.signal(signal.SIGTERM, on_sigterm)
+    signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGTERM, on_signal)  # docker stop / systemd: same as Ctrl-C
     main()

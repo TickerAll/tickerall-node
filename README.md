@@ -10,6 +10,7 @@ image from the TickerAll registry.
 
 - [Requirements](#requirements)
 - [Production or staging](#production-or-staging) (**early access runs on staging**)
+- [Try it locally, step by step](#try-it-locally-step-by-step)
 - [1. Get your node token](#1-get-your-node-token)
 - [2. Install the node](#2-install-the-node)
 - [3. Check that it runs](#3-check-that-it-runs)
@@ -120,6 +121,86 @@ docker run -d --name tickerall-node --restart unless-stopped \
 
 With docker compose, follow the staging notes at the top of
 [`examples/docker/compose.yml`](examples/docker/compose.yml).
+
+## Try it locally, step by step
+
+From nothing to the examples and the benchmark on your own machine. You need Docker access (the
+`docker` group or `sudo`), Python 3.9+ with `venv`, and Go 1.22+.
+
+1. **Install or update the node**, then check it. Running the installer again updates the node
+   and keeps the stored node token (answer `N`, the default, when it offers to replace it) and
+   the licence binding (the node's data volume stays).
+
+   ```sh
+   curl -fsSL https://staging.tickerall.com/install-node | sh   # production: https://tickerall.com/install-node
+   curl -s http://127.0.0.1:8080/healthz
+   ```
+
+2. **Get the examples.**
+
+   ```sh
+   git clone https://github.com/TickerAll/tickerall-node && cd tickerall-node
+   ```
+
+3. **Save your settings once** in a private file, and load it in each new terminal. The file
+   holds credentials: keep it out of git, and remember the API key is a production credential
+   on staging too.
+
+   ```sh
+   cat > ~/tickerall-node.env <<'EOF'
+   export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging (early access) only
+   export TICKERALL_API_KEY='...'
+   export MT5_LOGIN=12345678
+   export MT5_PASSWORD='...'
+   export MT5_SERVER='MetaQuotes-Demo'
+   export SYMBOL=EURUSD
+   EOF
+   chmod 600 ~/tickerall-node.env
+   . ~/tickerall-node.env
+   ```
+
+4. **Run a quickstart, then the benchmark.** The quickstart opens a session, reads the account,
+   its positions and a quote, and closes the session:
+
+   ```sh
+   sh examples/curl/quickstart.sh
+   ```
+
+   The benchmark ([details and settings](examples/benchmark/README.md)), first in Python. This
+   run measures everything except trades:
+
+   ```sh
+   cd examples/benchmark/python
+   python3 -m venv .venv && . .venv/bin/activate
+   pip install -r requirements.txt
+   python -m grpc_tools.protoc -I ../../../proto --python_out=. --grpc_python_out=. tickerall/node/v1/node.proto
+   BENCH=baseline,open,unary,ticks BENCH_OUT=run1.json python bench.py
+   cd ../../..
+   ```
+
+   Then in Go:
+
+   ```sh
+   cd examples/benchmark/go
+   BENCH=baseline,open,unary,ticks BENCH_OUT=run1.csv go run .
+   BENCH=trade BENCH_TRADES=3 go run .      # optional, DEMO ACCOUNTS ONLY: times 3 open-and-close trades
+   cd ../../..
+   ```
+
+   Type each `BENCH=... go run .` (or `python bench.py`) as one line: settings on a line of
+   their own are not passed to the next command, and the run falls back to the defaults (a
+   trade run then does not trade). If you `export` them instead, `unset BENCH BENCH_TRADES`
+   afterwards so later runs do not trade.
+
+   Each run opens a session (one broker login) unless the node already holds one for the
+   account: add `BENCH_KEEP_SESSION=1` to keep it for the next run. On a reused session the
+   benchmark skips `GetCandles` unless you set `BENCH_CANDLE_ITERATIONS`. If a login fails,
+   fix the settings before running again; never retry a failed login in a loop, because
+   brokers count failed logins.
+
+5. **Go further** with the [recipes](examples/recipes) (ticks, events, export, demo trade,
+   several accounts) and the templates ([compose app](examples/compose-app),
+   [bot skeleton](examples/bot-skeleton)). All the examples: [Examples](#examples).
 
 ## 1. Get your node token
 

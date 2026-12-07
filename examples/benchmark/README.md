@@ -19,6 +19,25 @@ included). `GetCandles` gets only a few slow calls, and none on a reused session
 account the broker reports as `Demo`, and close everything they opened, also on Ctrl-C; a
 second Ctrl-C does not cut that cleanup short.
 
+Which measurements trade:
+
+| `BENCH=` | Measures | Trades? |
+|---|---|---|
+| `baseline` | Health round trip: the transport only. Opens no session | No |
+| `unary` | Reads: account, positions, ticks, symbols, history, and candles on a session it opened | No |
+| `ticks` | Tick delivery latency, ticks per second | No |
+| `open` | Time for a session to become warm: one login, measured once | No |
+| `trade` | Open and close round trip | **Yes**: demo accounts only, and only with `BENCH_TRADES=N` |
+
+The default (`unary,ticks`) never trades. Without `BENCH_TRADES` the benchmark requests a
+read-only grant, so the node refuses any trade call, and `BENCH=trade` alone skips without
+opening a session. Everything except trades:
+
+```sh
+BENCH=baseline,open,unary,ticks python bench.py      # Python
+BENCH=baseline,open,unary,ticks go run .             # Go
+```
+
 ## Run
 
 Both need a running node (`curl -s http://127.0.0.1:8080/healthz`) and the usual settings:
@@ -41,8 +60,8 @@ python -m grpc_tools.protoc -I ../../../proto --python_out=. --grpc_python_out=.
 
 python bench.py                                      # unary + ticks (the default)
 BENCH=baseline python bench.py                       # transport only: opens no session
-BENCH=open,unary,ticks BENCH_OUT=run1.json python bench.py
-BENCH=trade BENCH_TRADES=5 python bench.py           # demo accounts only
+BENCH=baseline,open,unary,ticks BENCH_OUT=run1.json python bench.py
+BENCH=trade BENCH_TRADES=3 python bench.py           # optional: trades, demo accounts only
 ```
 
 Go 1.22 or newer (it uses the generated client of the [Go quickstart](../go), `../../go/gen`):
@@ -50,8 +69,14 @@ Go 1.22 or newer (it uses the generated client of the [Go quickstart](../go), `.
 ```sh
 cd examples/benchmark/go
 go run .                                             # the same settings as above
-BENCH=open,unary,ticks BENCH_OUT=run1.csv go run .
+BENCH=baseline,open,unary,ticks BENCH_OUT=run1.csv go run .
+BENCH=trade BENCH_TRADES=3 go run .                  # optional: trades, demo accounts only
 ```
+
+Type each `BENCH=... python bench.py` / `BENCH=... go run .` as **one line**: settings on a
+line of their own set nothing for the next command, so the run silently falls back to the
+defaults (and a trade run does not trade). If you `export` them instead, `unset BENCH
+BENCH_TRADES` afterwards, so later runs do not trade.
 
 To compare runs, keep the session open between them with `BENCH_KEEP_SESSION=1`: the next run
 reuses it instead of logging in again.
@@ -126,13 +151,15 @@ the clocks disagree and the delivery numbers are not valid.
 - **TLS.** A node reached from other machines serves TLS, which adds encryption to every call
   and a handshake to every new connection. The benchmark keeps its connections open, so only
   the per-call part shows.
-- **The client.** Python's gRPC client adds more per call than Go's, and the Python HTTP client
-  can come out faster than its gRPC one. Compare the baseline rows of the two implementations
-  before comparing anything else.
+- **The client.** Python's gRPC client (`grpcio`) adds about 0.3 ms per call over Python's
+  HTTP client, so in Python HTTP comes out faster than gRPC; the node answers both in about the
+  same time. In Go, gRPC and HTTP are within about 0.1 ms of each other. Compare the baseline
+  rows of the two implementations before comparing anything else.
 - **The rate cap.** At 50 calls per second the machine sits idle between calls, and each call
   pays to wake it (CPU power saving, scheduling). Back to back (`BENCH_RATE=0`) the same call is
-  often twice as fast. On a small cloud machine, Go's `Health.Check` took 1.2 ms (p50) at 50/s
-  and 0.6 ms back to back. Pick the setting that matches how your app calls the node.
+  often several times faster. On the machine of the sample below, Go's `Health.Check` took
+  0.48 ms (p50) at 50/s and 0.16 ms back to back. Pick the setting that matches how your app
+  calls the node.
 - **Concurrency.** More calls in flight raise `per s` until the client or the node's machine
   runs out of CPU; past that point latency grows. `HealthService.Check` is limited to 4 calls in
   flight per connection, so the baseline uses at most 4 workers for it.
@@ -157,11 +184,13 @@ each row. Neither file holds the login, password, API key or grant.
 
 ## Sample output
 
-From one run on a small cloud machine, node and benchmark on the same machine, plaintext on
-loopback, a demo account on a broker trial server about 35 ms away, crypto symbols on a
-weekday. Your numbers will differ; the shape is what to look at.
+From one run on a cloud machine (12 vCPUs), node and benchmark on the same machine,
+plaintext on loopback, a demo account on a broker trial server about 35 ms away, crypto symbols
+on a weekday. The node was an optimized build (release compiler settings, debug assertions on);
+the image you install is a release build. Your numbers will differ; the shape is what to look
+at.
 
-Python, a fresh run (`BENCH=open,unary,ticks`):
+Python, a fresh run (`BENCH=baseline,open,unary,ticks BENCH_KEEP_SESSION=1`):
 
 ```
 Node 0.1.0 at 127.0.0.1:8081 (gRPC, plaintext) and http://127.0.0.1:8080 (HTTP); 200 calls after 20 warm-up, concurrency 1, at most 50/s
@@ -169,73 +198,78 @@ Opened session for 12345678 (warm=True)
 
 open (one CreateSession, timed once; never retried)
 call                   transport       n  err      min      p50      p90      p99      max     mean    per s
-CreateSession -> warm  grpc            1    0  1991.05  1991.05  1991.05  1991.05  1991.05  1991.05        -
+CreateSession -> warm  grpc            1    0  1849.78  1849.78  1849.78  1849.78  1849.78  1849.78        -
   warm=True
 (milliseconds; per s = completed calls or ticks per second)
 
 unary (GetCandles: 10 calls of M1 x 0.5 h, at most 2/s)
 call                                 transport       n  err      min      p50      p90      p99      max     mean    per s
-Health.Check                         grpc          200    0     1.30     1.72     2.01     3.50     5.71     1.79     50.2
-GET /healthz                         http          200    0     0.69     0.85     1.11     2.06     2.64     0.92     50.2
-GetAccount                           grpc          200    0     1.25     1.65     1.95     2.72     6.69     1.71     50.2
-GET /v1/sessions/{id}                http          200    0     0.95     1.15     1.43     1.99     2.66     1.22     50.2
-ListPositions                        grpc          200    0     0.91     1.67     1.94     3.40     3.54     1.74     50.2
-GET /v1/sessions/{id}/positions      http          200    0     0.90     1.12     1.32     2.27     2.88     1.17     50.2
-GetTicks                             grpc          200    0     1.22     1.82     2.11     6.17     6.44     1.96     50.2
-GET /v1/sessions/{id}/ticks          http          200    0     0.84     1.02     1.18     2.08     2.73     1.06     50.2
-ListSymbols                          grpc          200    0     1.27     1.87     2.21     3.96     5.65     2.00     50.2
-GET /v1/sessions/{id}/symbols        http          200    0     0.99     1.44     1.86     2.94     4.21     1.48     50.2
-ListHistoryDeals                     grpc          200    0     1.58     2.22     2.55     3.74     5.52     2.30     50.2
-GET /v1/sessions/{id}/history/deals  http          200    0     1.92     2.67     3.22     5.63     6.67     2.78     50.2
-GetCandles                           grpc           10    0    32.82    40.32    42.59    51.88    52.91    40.67      2.2
-GET /v1/sessions/{id}/candles        http           10    0    32.78    38.45    42.10    51.21    52.22    39.72      2.2
+Health.Check                         grpc          200    0     0.69     0.88     1.06     2.09     4.23     0.94     50.0
+GET /healthz                         http          200    0     0.37     0.48     0.57     1.04     2.36     0.50     50.0
+GetAccount                           grpc          200    0     0.64     0.88     1.05     2.72     4.96     0.96     50.0
+GET /v1/sessions/{id}                http          200    0     0.42     0.58     0.86     1.48     3.30     0.65     50.0
+ListPositions                        grpc          200    0     0.63     0.85     1.06     3.70     4.47     0.97     50.0
+GET /v1/sessions/{id}/positions      http          200    0     0.38     0.50     0.58     1.77     2.14     0.53     50.0
+GetTicks                             grpc          200    0     0.59     0.82     1.11     5.21     6.23     0.97     50.0
+GET /v1/sessions/{id}/ticks          http          200    0     0.41     0.55     0.67     1.44     3.31     0.59     50.0
+ListSymbols                          grpc          200    0     0.70     0.96     1.20     3.63     7.13     1.07     50.0
+GET /v1/sessions/{id}/symbols        http          200    0     0.41     0.59     0.74     1.12     1.29     0.62     50.0
+ListHistoryDeals                     grpc          200    0     0.74     1.08     1.63     4.05     4.41     1.21     50.0
+GET /v1/sessions/{id}/history/deals  http          200    0     0.65     0.86     1.00     1.20     1.68     0.87     50.0
+GetCandles                           grpc           10    0    32.55    37.25    38.92    42.05    42.40    37.34      2.0
+GET /v1/sessions/{id}/candles        http           10    0    30.53    36.31    38.71    38.98    39.01    35.59      2.0
 (milliseconds; per s = completed calls or ticks per second)
 
 Streaming BTCUSD, ETHUSD for 30 s ...
 
 ticks (StreamTicks)
 call                               transport       n  err      min      p50      p90      p99      max     mean    per s
-delivery (receive - node_time_ms)  grpc          167    0     0.63     1.26     1.69     2.69     3.47     1.28        -
-  BTCUSD 128, ETHUSD 41; ended: time up
-inter-arrival                      grpc          168    0     0.11    49.14   571.19  1020.59  1131.66   176.02      5.6
+delivery (receive - node_time_ms)  grpc           99    0     0.36     1.00     1.43     2.92     3.87     1.07        -
+  BTCUSD 82, ETHUSD 19; ended: time up
+inter-arrival                      grpc          100    0     0.11   111.19   979.45  1080.16  1168.35   290.50      3.4
 (milliseconds; per s = completed calls or ticks per second)
 same clock assumed: valid only on the node's machine or with NTP on both; node_time_ms is whole ms, so values within 1 ms are rounding
-Closed session s...
+Left session s... open (BENCH_KEEP_SESSION=1)
 ```
 
-Go, the same machine and account (`BENCH=open,unary,ticks`, then `BENCH=trade BENCH_TRADES=1`):
+Go, the same machine, reusing that session (`BENCH=baseline,open,unary,ticks
+BENCH_CANDLE_ITERATIONS=10`, then `BENCH=trade BENCH_TRADES=3`):
 
 ```
 unary (GetCandles: 10 calls of M1 x 0.5 h, at most 2/s)
 call              transport       n  err      min      p50      p90      p99      max     mean    per s
-Health.Check      grpc          200    0     0.80     1.22     1.48     3.05     6.55     1.30     50.2
-GET /healthz      http          200    0     0.42     0.73     0.84     1.71     2.80     0.77     50.2
-GetAccount        grpc          200    0     0.65     1.35     1.87     4.69     5.86     1.51     50.2
-ListPositions     grpc          200    0     0.70     1.40     1.60     3.48     5.93     1.47     50.2
-GetTicks          grpc          200    0     0.62     1.34     1.56     2.46     5.11     1.40     50.2
-ListSymbols       grpc          200    0     0.84     1.51     1.73     2.92     5.05     1.56     50.2
-ListHistoryDeals  grpc          200    0     1.07     1.58     1.80     3.21     3.37     1.64     50.2
-GetCandles        grpc           10    0    34.26    41.42    51.05    54.53    54.91    43.05      2.2
+Health.Check      grpc          200    0     0.41     0.55     0.75     2.91     6.21     0.65     50.0
+GET /healthz      http          200    0     0.28     0.44     0.72     3.23     3.37     0.54     50.0
+GetAccount        grpc          200    0     0.40     0.55     0.71     2.23     2.80     0.61     50.0
+ListPositions     grpc          200    0     0.37     0.56     0.85     2.42     3.77     0.66     50.0
+GetTicks          grpc          200    0     0.39     0.52     0.64     2.08     2.26     0.57     50.0
+ListSymbols       grpc          200    0     0.43     0.67     0.88     2.19     5.57     0.76     50.0
+ListHistoryDeals  grpc          200    0     0.48     0.65     0.81     1.96     2.54     0.70     50.0
+GetCandles        grpc           10    0    31.65    36.79    38.48    38.87    38.91    36.53      2.0
+
+Streaming BTCUSD, ETHUSD for 30 s ...
 
 ticks (StreamTicks)
 call                               transport       n  err      min      p50      p90      p99      max     mean    per s
-delivery (receive - node_time_ms)  grpc          156    0     0.45     1.00     1.46     4.14     5.46     1.11        -
-  BTCUSD 128, ETHUSD 30; ended: time up
-inter-arrival                      grpc          157    0     0.00    50.24   614.71  1015.52  1088.36   190.90      5.3
+delivery (receive - node_time_ms)  grpc          120    0     0.21     0.73     1.09     2.23     2.46     0.77        -
+  BTCUSD 97, ETHUSD 25; ended: time up
+inter-arrival                      grpc          121    0     0.00    64.08   843.28  1110.60  1173.80   246.15      4.1
 
-Trading 1 x 0.01 BTCUSD (demo only) ...
+Trading 3 x 0.01 BTCUSD (demo only) ...
   account_type "Demo" (checked again before every open and close)
-  trade 1: ticket 123456789 open 204.21 ms (retcode 10009), close 169.05 ms (retcode 10009)
+  trade 1: ticket 123456789 open 172.94 ms (retcode 10009), close 191.86 ms (retcode 10009)
+  trade 2: ticket 123456790 open 185.86 ms (retcode 10009), close 205.18 ms (retcode 10009)
+  trade 3: ticket 123456791 open 141.45 ms (retcode 10009), close 196.83 ms (retcode 10009)
 
 trade (round trip to the broker)
 call           transport       n  err      min      p50      p90      p99      max     mean    per s
-OpenMarket     grpc            1    0   204.21   204.21   204.21   204.21   204.21   204.21        -
-  retcodes: 10009 x1
-ClosePosition  grpc            1    0   169.05   169.05   169.05   169.05   169.05   169.05        -
-  retcodes: 10009 x1
-positions opened by this run: 1, still listed: 0 (the account lists 0 open position(s))
+OpenMarket     grpc            3    0   141.45   172.94   183.27   185.60   185.85   166.75        -
+  retcodes: 10009 x3
+ClosePosition  grpc            3    0   191.87   196.82   203.51   205.01   205.18   197.96        -
+  retcodes: 10009 x3
+positions opened by this run: 3, still listed: 0 (the account lists 0 open position(s))
 ```
 
-Reading it: the node's own work on a local read is well under a millisecond (a unary call
-minus the baseline); a tick reaches the app about 1 ms after the node sees it; candles, session
-open and trades are dominated by the trip to the broker.
+Reading it: the node's own work on a local read is a fraction of a millisecond (a unary call
+minus the baseline); a tick reaches the app within about 1 ms of the node seeing it; candles,
+session open and trades are dominated by the trip to the broker.
