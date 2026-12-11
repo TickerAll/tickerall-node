@@ -9,7 +9,7 @@ This repository holds the instructions and client examples. The node itself ship
 image from the TickerAll registry.
 
 - [Requirements](#requirements)
-- [Production or staging](#production-or-staging) (**early access runs on staging**)
+- [Production or staging](#production-or-staging)
 - [Try it locally, step by step](#try-it-locally-step-by-step)
 - [1. Get your node token](#1-get-your-node-token)
 - [2. Install the node](#2-install-the-node)
@@ -38,12 +38,12 @@ TickerAll runs two environments, and a node belongs to exactly one of them: its 
 its image, the API it signs in to and the grants your app sends it all come from the same
 environment.
 
-**During early access the node runs on staging.** Use the staging column below until we tell
-you production is open for your account. The steps in the rest of this guide are written with
-the production addresses. On staging, use the staging address wherever a production one
+**Production is the default.** The steps in this guide use the production addresses, and the
+node and the examples talk to production when `TICKERALL_API_URL` is unset. Staging is
+available for evaluation; to use it, take the staging address wherever a production one
 appears:
 
-| | Production | Staging (early access) |
+| | Production | Staging |
 |---|---|---|
 | Website / node token page | `https://tickerall.com/dashboard/node-licence` | `https://staging.tickerall.com/dashboard/node-licence` |
 | API keys | `https://tickerall.com/dashboard/api-keys` | the same keys (see below) |
@@ -67,7 +67,7 @@ What is different on staging:
   [contact us](https://tickerall.com/contact) to enable it on staging.
 - **Staging is for evaluation.** It is updated more often than production, can be restarted
   without notice and has no uptime commitment.
-- **Moving to production later:** create a node token on the production page, run the
+- **Moving from staging to production:** create a node token on the production page, run the
   production installer and answer `y` when it asks to replace the stored token (or, by hand,
   run `login` again without `TICKERALL_API_URL` and start the node without it), and unset
   `TICKERALL_API_URL` in your app. Your API key stays the same. The production licence binds
@@ -128,13 +128,13 @@ From nothing to the examples and the benchmark on your own machine. You need Doc
 `docker` group or `sudo`), Python 3.9+ with `venv`, and Go 1.22+.
 
 1. **Install or update the node**, then check it. The first time, create a node token first
-   (step 1 of the [staging quick start](#staging-quick-start)); the installer asks for it once.
+   ([step 1](#1-get-your-node-token)); the installer asks for it once.
    Running the installer again updates the node and keeps the stored node token (answer `N`,
    the default, when it offers to replace it) and the licence binding (the node's data volume
    stays).
 
    ```sh
-   curl -fsSL https://staging.tickerall.com/install-node | sh   # production (once production opens): https://tickerall.com/install-node
+   curl -fsSL https://tickerall.com/install-node | sh   # staging: https://staging.tickerall.com/install-node
    curl -s http://127.0.0.1:8080/healthz
    ```
 
@@ -150,7 +150,7 @@ From nothing to the examples and the benchmark on your own machine. You need Doc
 
    ```sh
    cat > ~/tickerall-node.env <<'EOF'
-   export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging (early access) only
+   # export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging only
    export TICKERALL_API_KEY='...'
    export MT5_LOGIN=12345678
    export MT5_PASSWORD='...'

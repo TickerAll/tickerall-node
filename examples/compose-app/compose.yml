@@ -10,7 +10,7 @@
 #   docker compose up -d --build
 #   docker compose logs -f app
 #
-# Staging (early access): in the node service, comment out the production `image:` line,
+# Staging: in the node service, comment out the production `image:` line,
 # uncomment the staging `image:` line below it, and uncomment TICKERALL_API_URL. Sign in to
 # the staging registry first (docker login registry.staging.tickerall.com -u node).
 # TICKERALL_API_URL applies to `docker compose run --rm -it node login` too, so switch it
