@@ -8,7 +8,7 @@
 # Default: plaintext, published on this machine's loopback only. For access from other
 # machines, use the TLS variant below instead.
 #
-# Staging (early access): in the service you use, comment out the production `image:` line,
+# Staging: in the service you use, comment out the production `image:` line,
 # uncomment the staging `image:` line below it, and uncomment TICKERALL_API_URL. Sign in to the
 # staging registry first (docker login registry.staging.tickerall.com -u node).
 # TICKERALL_API_URL applies to `docker compose run --rm -it node login` too, so switch it before

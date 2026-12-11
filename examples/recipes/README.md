@@ -12,8 +12,8 @@ the grant and session plumbing is shared in one helper per language
 | demo-trade | Market order with SL/TP, moves the SL/TP, closes. **Demo accounts only**: refuses unless the account type is `Demo`, checked before each trade; Ctrl-C still closes the position | `python demo_trade.py` | `npm run demo-trade` |
 | multi-account | One grant for several accounts, one session each; prints each balance and a tick | `python multi_account.py` | `npm run multi-account` |
 
-Setup: [Python](python/README.md) · [TypeScript](typescript/README.md). On staging (early
-access), set `TICKERALL_API_URL=https://api.staging.tickerall.com`; omit it for production.
+Setup: [Python](python/README.md) · [TypeScript](typescript/README.md). Production is the
+default; on staging, set `TICKERALL_API_URL=https://api.staging.tickerall.com`.
 
 If the node already holds a session for the account (opened by your app or another recipe),
 the single-account recipes use it and leave it open; otherwise they open one and close it when

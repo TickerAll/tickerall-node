@@ -30,7 +30,7 @@ python -m grpc_tools.protoc -I ../../proto --python_out=. --grpc_python_out=. \
   tickerall/node/v1/node.proto
 
 export TICKERALL_API_KEY=...            # your TickerAll API key
-export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging (early access) only; omit for production
+# export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging only
 export MT5_LOGIN=... MT5_PASSWORD=... MT5_SERVER=...   # MT5_HOST/MT5_PORT optional
 SYMBOL=EURUSD python bot.py             # read-only: logs what it would do
 DEMO_TRADE=1 python bot.py              # trades, demo accounts only

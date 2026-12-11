@@ -66,14 +66,15 @@ When code and docs disagree, `node.proto` and `docs/api.md` describe the node's 
 
 ## Environments
 
-During early access the node runs on **staging**: set `TICKERALL_API_URL` to
+Production is the default: leave `TICKERALL_API_URL` unset and use the production installer
+(`https://tickerall.com/install-node`) and image (`registry.tickerall.com/tickerall/node`).
+Staging is for evaluation only. To use it, set `TICKERALL_API_URL` to
 `https://api.staging.tickerall.com` in the examples and use the staging installer
 (`https://staging.tickerall.com/install-node`). A node started by hand or with compose on
 staging also needs the staging image (`registry.staging.tickerall.com/tickerall/node`) and
 `TICKERALL_API_URL=https://api.staging.tickerall.com` on the node itself, including on
 `login`; otherwise it exits with code 3 (see the comments in `examples/docker/compose.yml`).
-Production values are the defaults. A node, its token and its grants all belong to one
-environment.
+A node, its token and its grants all belong to one environment.
 
 ## Running the examples
 
@@ -81,7 +82,7 @@ All examples read the same environment (full table in the README):
 
 ```sh
 export TICKERALL_API_KEY=...                                  # TickerAll API key
-export TICKERALL_API_URL=https://api.staging.tickerall.com    # staging only
+# export TICKERALL_API_URL=https://api.staging.tickerall.com  # staging only
 export MT5_LOGIN=... MT5_PASSWORD=... MT5_SERVER=...          # broker account
 export SYMBOL=EURUSD                                          # optional
 ```
