@@ -18,7 +18,7 @@ docker compose up -d --build
 docker compose logs -f app
 ```
 
-Staging (early access): sign in to `registry.staging.tickerall.com` instead, switch the node's
+Staging: sign in to `registry.staging.tickerall.com` instead, switch the node's
 `image:` and `TICKERALL_API_URL` lines as the comments in `compose.yml` say (before `login`), and set
 `TICKERALL_API_URL=https://api.staging.tickerall.com` in `.env`.
 

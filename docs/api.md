@@ -32,7 +32,7 @@ Authorization: Bearer <your TickerAll API key>
 Content-Type: application/json
 ```
 
-On staging (early access), use `https://api.staging.tickerall.com/v1/node/grant`. Your API key is
+On staging, use `https://api.staging.tickerall.com/v1/node/grant`. Your API key is
 the same on both environments (it is a production credential either way). A grant only works on
 a node of the same environment
 ([Production or staging](../README.md#production-or-staging)).

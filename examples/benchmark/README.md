@@ -44,7 +44,7 @@ Both need a running node (`curl -s http://127.0.0.1:8080/healthz`) and the usual
 
 ```sh
 export TICKERALL_API_KEY=...            # your TickerAll API key
-export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging (early access) only; omit for production
+# export TICKERALL_API_URL=https://api.staging.tickerall.com   # staging only
 export MT5_LOGIN=... MT5_PASSWORD=... MT5_SERVER=...   # MT5_HOST/MT5_PORT optional
 export SYMBOL=EURUSD                    # optional; SYMBOLS=EURUSD,GBPUSD for the tick stream
 ```
