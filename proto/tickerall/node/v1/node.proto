@@ -192,6 +192,8 @@ message AccountInfo {
   optional double free_margin = 8;
   optional double margin_level = 9;
   optional uint32 leverage = 10;
+  optional string currency = 11;       // account deposit currency (R1K-1243); absent until broker-info lands
+  optional uint32 margin_mode = 12;    // raw MT5 ENUM_ACCOUNT_MARGIN_MODE: 0 netting, 1 exchange, 2 hedging (R1K-1243)
 }
 
 message Position {
@@ -296,6 +298,7 @@ message Quote {
   string symbol = 1;
   optional double bid = 2;     // absent until the first tick
   optional double ask = 3;
+  optional int64 broker_time_ms = 4;   // broker tick time (broker clock, epoch ms); absent until a timed tick, never 0 (R1K-1243)
 }
 
 message GetTicksResponse {
@@ -313,6 +316,7 @@ message Tick {
   optional double bid = 3;
   optional double ask = 4;
   int64 node_time_ms = 5;      // node clock when the quote changed (not broker tick time)
+  optional int64 broker_time_ms = 6;   // broker tick time (broker clock, epoch ms); absent until a timed tick, never 0 (R1K-1243)
 }
 
 message ListSymbolsRequest {
@@ -387,7 +391,7 @@ message GetCandlesRequest {
 }
 
 message Candle {
-  int64 timestamp = 1;         // bar open, unix seconds
+  int64 timestamp = 1;         // bar open, unix seconds, BROKER time (R1K-1243: one clock across the API, same as all *_time_ms fields)
   double open = 2;
   double high = 3;
   double low = 4;
