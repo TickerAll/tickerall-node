@@ -92,10 +92,10 @@ export SYMBOL=EURUSD                                          # optional
 | curl | none | `cd examples/curl && sh quickstart.sh` |
 | Python | `python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt`, then generate the stubs (command in `examples/python/README.md`) | `python quickstart.py` |
 | TypeScript | `npm install` (Node.js 18+; the proto loads at run time) | `npm start` |
-| Go | Go 1.22+; stubs are checked in under `gen/` | `go run .` |
+| Go | Go 1.26+; stubs are checked in under `gen/` | `go run .` |
 | Rust | current stable toolchain; `build.rs` compiles the proto | `cargo run --release` |
 | Benchmark, Python | as for Python, in `examples/benchmark/python` (stubs: `-I ../../../proto`) | `python bench.py` |
-| Benchmark, Go | Go 1.22+; uses `examples/go/gen` through a `replace` in its `go.mod` | `go run .` |
+| Benchmark, Go | Go 1.26+; uses `examples/go/gen` through a `replace` in its `go.mod` | `go run .` |
 
 In the gRPC quickstarts, `PRINT_TICKS=all` prints every streamed tick (default: the first 3)
 and `STREAM_SECONDS` sets how long they stream. `DEMO_TRADE=1` adds a small open-and-close trade (demo accounts

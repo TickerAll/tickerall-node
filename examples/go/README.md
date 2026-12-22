@@ -1,6 +1,6 @@
 # Go example (gRPC)
 
-Needs Go 1.22+ and a running TickerAll Node. The generated client is checked in under `gen/`;
+Needs Go 1.26+ (Go 1.21 or newer downloads it automatically) and a running TickerAll Node. The generated client is checked in under `gen/`;
 `./generate.sh` regenerates it from the proto (needs `protoc`, `protoc-gen-go` and
 `protoc-gen-go-grpc`).
 
