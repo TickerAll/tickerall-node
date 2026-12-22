@@ -64,7 +64,7 @@ BENCH=baseline,open,unary,ticks BENCH_OUT=run1.json python bench.py
 BENCH=trade BENCH_TRADES=3 python bench.py           # optional: trades, demo accounts only
 ```
 
-Go 1.22 or newer (it uses the generated client of the [Go quickstart](../go), `../../go/gen`):
+Go 1.26 or newer; Go 1.21+ downloads it automatically (it uses the generated client of the [Go quickstart](../go), `../../go/gen`):
 
 ```sh
 cd examples/benchmark/go

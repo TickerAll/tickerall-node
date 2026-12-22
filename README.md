@@ -125,7 +125,7 @@ With docker compose, follow the staging notes at the top of
 ## Try it locally, step by step
 
 From nothing to the examples and the benchmark on your own machine. You need Docker access (the
-`docker` group or `sudo`), Python 3.9+ with `venv`, and Go 1.22+.
+`docker` group or `sudo`), Python 3.9+ with `venv`, and Go 1.26+.
 
 1. **Install or update the node**, then check it. The first time, create a node token first
    ([step 1](#1-get-your-node-token)); the installer asks for it once.
