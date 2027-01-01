@@ -239,6 +239,7 @@ published on this machine's loopback only:
 Optional environment for the installer: `TICKERALL_NODE_HTTP_PORT` / `TICKERALL_NODE_GRPC_PORT`
 (host ports, default `8080` / `8081`), `TICKERALL_NODE_NAME` (container name),
 `TICKERALL_NODE_VOLUME` (volume name), `TICKERALL_NODE_TAG` (image tag, default `latest`).
+`NODE_DEMO_ONLY=1` makes the node refuse trades on accounts that are not demo accounts.
 Run the installer again at any time to upgrade; the stored token is reused.
 
 You can read the script before running it: `curl -fsSL https://tickerall.com/install-node | less`.
@@ -406,8 +407,19 @@ They all read the same environment:
 | `GRANT_TTL_SECONDS` | Grant lifetime to request, 60 to 300 (default `300`) |
 | `DEMO_TRADE` | `1` to run the demo trade |
 
-Trading: the node currently executes trades only on accounts the broker reports as **demo**
-accounts. On any other account a trade call returns `ok: false` with the reason in `detail`.
+**Trading: the node trades real accounts too.** It sends trades to whichever account you open a
+session for, real or demo. To have it refuse every account that the broker does not report as a demo
+account, set `NODE_DEMO_ONLY=1` on the node: a trade call then returns `ok: false` with the reason in
+`detail`. The examples here trade only on demo accounts, and check that themselves.
+
+With the installer:
+
+```sh
+curl -fsSL https://tickerall.com/install-node | NODE_DEMO_ONLY=1 sh
+```
+
+An update with the installer keeps the setting, `NODE_DEMO_ONLY=0` switches it off, and the last lines
+of the installer say which accounts the node trades. With `sudo`, write `| sudo env NODE_DEMO_ONLY=1 sh`.
 
 ## Configuration
 
@@ -421,6 +433,7 @@ The node is configured with environment variables on `docker run` (`-e NAME=valu
 | `NODE_GRPC_TLS_CERT`, `NODE_GRPC_TLS_KEY` | unset | PEM certificate and key for gRPC over TLS. |
 | `NODE_GRPC_TLS_CLIENT_CA` | unset | PEM CA: gRPC clients must present a certificate it signed (mutual TLS). |
 | `NODE_ALLOW_PLAINTEXT` | unset | `1` (or `true`) allows plaintext on a non-loopback address. Only for a container whose ports are published on `127.0.0.1`. Any other value refuses to start. |
+| `NODE_DEMO_ONLY` | unset | `1` (or `true`) refuses trades on every account the broker does not report as a demo account. Unset, the node trades real accounts too. |
 | `TICKERALL_NODE_KEY_FILE` | unset | File holding the node token (the installer uses `/data/node-token`). |
 | `TICKERALL_NODE_KEY` | unset | The node token itself, for orchestrators that inject secrets as environment. Prefer the file. |
 | `TICKERALL_API_URL` | unset (production, `https://api.tickerall.com`) | The TickerAll API the node signs in to. `https://api.staging.tickerall.com` for staging; set it on `login` too. See [Production or staging](#production-or-staging). |

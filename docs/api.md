@@ -145,9 +145,9 @@ received yet. A `0` is a real zero: an unfunded account has balance `0`.
 Pending orders (`ListOrders`, `PlacePendingOrder`, `ModifyOrder`, `CancelOrder`), position
 SL/TP changes (`ModifyPosition`) and the live streams are on gRPC only.
 
-**Trading** is currently executed only on accounts the broker reports as demo accounts
-(`account_type` `"Demo"`). On any other account a trade call returns `ok: false` with the
-reason in `detail`.
+**Trading** works on real and demo accounts alike. With `NODE_DEMO_ONLY=1` the node refuses a trade
+on any account the broker does not report as a demo account (`account_type` `"Demo"`): the call
+returns `ok: false` with the reason in `detail`.
 
 ## gRPC API
 
