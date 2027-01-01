@@ -239,6 +239,7 @@ published on this machine's loopback only:
 Optional environment for the installer: `TICKERALL_NODE_HTTP_PORT` / `TICKERALL_NODE_GRPC_PORT`
 (host ports, default `8080` / `8081`), `TICKERALL_NODE_NAME` (container name),
 `TICKERALL_NODE_VOLUME` (volume name), `TICKERALL_NODE_TAG` (image tag, default `latest`).
+`NODE_DEMO_ONLY=1` makes the node refuse trades on accounts that are not demo accounts.
 Run the installer again at any time to upgrade; the stored token is reused.
 
 You can read the script before running it: `curl -fsSL https://tickerall.com/install-node | less`.
@@ -409,9 +410,16 @@ They all read the same environment:
 **Trading: the node trades real accounts too.** It sends trades to whichever account you open a
 session for, real or demo. To have it refuse every account that the broker does not report as a demo
 account, set `NODE_DEMO_ONLY=1` on the node: a trade call then returns `ok: false` with the reason in
-`detail`. The installer does not set it, and an update with the installer starts the node without it:
-start the container with `docker run` yourself to keep it ([Configuration](#configuration)). The
-examples here trade only on demo accounts, and check that themselves.
+`detail`. The examples here trade only on demo accounts, and check that themselves.
+
+With the installer:
+
+```sh
+curl -fsSL https://tickerall.com/install-node | NODE_DEMO_ONLY=1 sh
+```
+
+An update with the installer keeps the setting, `NODE_DEMO_ONLY=0` switches it off, and the last lines
+of the installer say which accounts the node trades. With `sudo`, write `| sudo env NODE_DEMO_ONLY=1 sh`.
 
 ## Configuration
 
