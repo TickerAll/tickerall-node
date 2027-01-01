@@ -44,11 +44,11 @@ When code and docs disagree, `node.proto` and `docs/api.md` describe the node's 
 
 - **Never retry a failed `CreateSession` in a loop.** A failure is usually a wrong password,
   and brokers count failed logins against the account. Surface the error to the user.
-- **Trading runs on demo accounts only.** The node currently refuses trades on accounts the
-  broker does not report as demo (`account_type` `"Demo"`). Check `account_type` before any
-  trade code path, use the smallest volume, and close what you open. Never write code that
-  trades a real account on the user's behalf without their explicit instruction, and never run
-  trading code (`DEMO_TRADE=1`, the benchmark's `BENCH_TRADES`) yourself unless the user asks.
+- **The node trades real accounts.** It refuses them only when it runs with `NODE_DEMO_ONLY=1`, so
+  don't count on it to stop you. Check that `account_type` is `"Demo"` before any trade code path,
+  use the smallest volume, and close what you open. Never write code that trades a real account on
+  the user's behalf without their explicit instruction, and never run trading code (`DEMO_TRADE=1`,
+  the benchmark's `BENCH_TRADES`) yourself unless the user asks.
 - **Let the node enforce limits.** Request a `readOnly: true` grant for anything that does not
   trade, and set `maxLots` when it does; the node refuses what the grant does not allow (the
   bot skeleton does this).
